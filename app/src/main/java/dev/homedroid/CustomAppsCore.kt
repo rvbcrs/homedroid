@@ -221,6 +221,33 @@ object CustomAppsCore {
 
     fun effectivePort(declared: Int): Int = declared
 
+    /**
+     * The definition as one apps.json entry for [Apps.parse]. Every volume lives under the module's
+     * own `@data/files` folder, so nothing a definition says can reach another module's data.
+     */
+    fun toAppDefJson(a: CustomApp): JSONObject {
+        val service = JSONObject().apply {
+            put("name", "server"); put("image", "server")
+            if (a.command.isNotEmpty()) put("run", JSONArray(a.command))
+            put("env", JSONObject().also { e -> a.env.forEach { (k, v) -> e.put(k, v) } })
+            put("binds", JSONArray(a.volumes.map { JSONArray(listOf("@data/$FILES_DIR/${volumeName(it)}", it)) }))
+            put("lowPorts", (a.port ?: Int.MAX_VALUE) < 1024)
+        }
+        return JSONObject().apply {
+            put("id", a.id); put("name", a.name); put("description", "")
+            put("port", a.port?.let(::effectivePort) ?: 0)
+            put("openable", a.web)
+            put("size", a.size)
+            put("arches", JSONArray())
+            put("custom", true); put("filesDir", FILES_DIR)
+            put("images", JSONObject().put("server", a.image))
+            put("install", "true"); put("uninstall", "true")
+            put("data", JSONArray()); put("run", JSONArray())
+            put("services", JSONArray().put(service))
+            put("update", JSONObject().put("kind", "oci"))
+        }
+    }
+
     /** The label of whatever already uses [port], or null. Callers leave the module being edited out of [taken]. */
     fun portConflict(port: Int, taken: Map<Int, String>): String? = taken[port]
 }

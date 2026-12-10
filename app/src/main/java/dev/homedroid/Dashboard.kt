@@ -968,7 +968,7 @@ class Dashboard(private val ctx: Context) {
         val appRoutes = if (body.has("appRoutes")) {
             val (appRouteList, error) = TailscaleServeCore.validateAppRoutes(
                 body.optJSONObject("appRoutes") ?: JSONObject(),
-                apps.installed().associate { it.id to it.port },
+                apps.installed().filter { it.port > 0 }.associate { it.id to it.port },
                 TailscaleServeCore.parseRoutes(cfg.tailscaleAppRoutes),
             )
             if (error != null) return Response.error(400, error)

@@ -26,6 +26,7 @@ class Alpine(private val ctx: Context, private val paths: Paths) {
      * Arguments to run [argv] as (fake) root inside Alpine, or inside another [rootfs] such as
      * a pulled container image. Pair with [processEnv]. [binds] maps host folders onto guest
      * paths; [sysvipc] emulates System V IPC, which Android kernels lack (PostgreSQL needs it).
+     * [portSwitch] adds proot's `-p`, which maps ports below 1024 onto free high ones.
      */
     fun command(
         argv: List<String>,
@@ -35,10 +36,12 @@ class Alpine(private val ctx: Context, private val paths: Paths) {
         workdir: String = "/root",
         baseEnv: Map<String, String> = BASE_ENV,
         sysvipc: Boolean = false,
+        portSwitch: Boolean = false,
     ): List<String> = buildList {
         add(paths.exe("proot"))
         addAll(listOf("-0", "--link2symlink", "--kill-on-exit", "-r", rootfs.path, "-w", workdir))
         if (sysvipc) add("--sysvipc")
+        if (portSwitch) add("-p")
         for (bind in BINDS) addAll(listOf("-b", bind))
         // Android hides these from apps; programs that read them get plausible stand-ins.
         for (name in FAKE_PROC.keys + "meminfo") addAll(listOf("-b", "${File(meta, "proc/$name").path}:/proc/$name"))

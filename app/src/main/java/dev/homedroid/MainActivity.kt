@@ -592,7 +592,8 @@ class MainActivity : MobileActivity() {
         else -> Icon.Apps
     }
 
-    private val catalog by lazy { runCatching { Apps(this, Paths(this)).catalog }.getOrDefault(emptyList()) }
+    private val apps by lazy { Apps(this, Paths(this)) }
+    private val catalog get() = runCatching { apps.catalog }.getOrDefault(emptyList())
 
     /** What people call a service: app names from the catalog, not supervisor ids like "qbittorrent". */
     private fun serviceName(name: String): String {

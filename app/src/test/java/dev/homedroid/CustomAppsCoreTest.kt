@@ -117,4 +117,34 @@ class CustomAppsCoreTest {
         val next = CustomAppsCore.idFor("x".repeat(60), setOf(taken))
         assertEquals(39, next.length); assertTrue(next.endsWith("2")); assertTrue(next != taken)
     }
+
+    @Test fun derivesAnAppDefThroughTheRealParser() {
+        val app = Apps.parse(JSONArray().put(CustomAppsCore.toAppDefJson(CustomAppsCore.fromJson(def()))).toString()).single()
+        assertEquals("custom-kuma", app.id); assertTrue(app.custom); assertEquals("files", app.filesDir)
+        assertEquals(3001, app.port); assertTrue(app.openable); assertEquals("oci", app.update.kind)
+        assertEquals(mapOf("server" to "louislam/uptime-kuma:1.23.16"), app.images)
+        val svc = app.services.single()
+        assertEquals(listOf("@data/files/app-data" to "/app/data"), svc.binds)
+        assertNull(svc.run); assertFalse(svc.lowPorts)
+        assertEquals(listOf("custom-kuma-server"), app.serviceNames)
+    }
+    @Test fun everyBindStaysUnderTheModuleFilesFolder() {
+        val a = CustomAppsCore.fromJson(def("volumes" to JSONArray(listOf("/config", "/var/lib/app", "/data.d"))))
+        val binds = Apps.parse(JSONArray().put(CustomAppsCore.toAppDefJson(a)).toString()).single().services.single().binds
+        assertEquals(3, binds.size)
+        assertTrue(binds.all { Regex("@data/files/[a-z0-9-]+").matches(it.first) })
+    }
+    @Test fun portlessModuleIsNotOpenableAndCommandReplacesRun() {
+        val a = CustomAppsCore.fromJson(def("port" to JSONObject.NULL, "command" to JSONArray(listOf("node", "bot.js"))))
+        val app = Apps.parse(JSONArray().put(CustomAppsCore.toAppDefJson(a)).toString()).single()
+        assertEquals(0, app.port); assertFalse(app.openable)
+        assertEquals(listOf("node", "bot.js"), app.services.single().run)
+    }
+    @Test fun lowPortsFollowsTheDeclaredPortAndEnvIsPassedThrough() {
+        val low = CustomApp("custom-web", "Web", "a/b:1", 80, true, emptyList(), mapOf("A" to "1"), emptyList(), "")
+        val svc = Apps.parse(JSONArray().put(CustomAppsCore.toAppDefJson(low)).toString()).single().services.single()
+        assertTrue(svc.lowPorts); assertEquals(mapOf("A" to "1"), svc.env)
+        val none = CustomAppsCore.fromJson(def("port" to JSONObject.NULL))
+        assertFalse(Apps.parse(JSONArray().put(CustomAppsCore.toAppDefJson(none)).toString()).single().services.single().lowPorts)
+    }
 }

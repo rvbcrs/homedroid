@@ -20,6 +20,8 @@ class ServiceDef(
     val env: Map<String, String>,
     val binds: List<Pair<String, String>>,
     val sysvipc: Boolean,
+    /** Binds ports below 1024: proot then maps them to free high ones (`-p`). */
+    val lowPorts: Boolean = false,
 )
 
 /** Declarative first-run login protection/setup driver for an app, e.g. "audiobookshelf". */
@@ -77,6 +79,10 @@ class AppDef(
     val connection: ModuleConnection? = null,
     /** The first-run wizard makes the first visitor the admin: show a dismissible "finish setup" notice. */
     val setupNotice: Boolean = false,
+    /** A container image the user added, not part of the shipped catalog. */
+    val custom: Boolean = false,
+    /** Folder under the app's data directory holding the bind sources of a [custom] app. */
+    val filesDir: String? = null,
 ) {
     /** Supervisor names of this app's processes. */
     val serviceNames get() = if (services.isEmpty()) listOf(id) else services.map { "$id-${it.name}" }
@@ -88,7 +94,30 @@ class AppDef(
 
 /** The app directory: what can be installed, and what is. */
 class Apps(ctx: Context, private val paths: Paths) {
-    val catalog: List<AppDef> = ctx.assets.open("apps.json").bufferedReader().use { parse(it.readText()) }
+    private val builtin: List<AppDef> = ctx.assets.open("apps.json").bufferedReader().use { parse(it.readText()) }
+
+    private var seenModified = -1L
+    private var seenLength = -1L
+    private var merged: List<AppDef> = builtin
+
+    /** Built-in apps plus the user's custom ones; the custom file is re-read when it changes. */
+    val catalog: List<AppDef> get() = synchronized(lock) {
+        val file = customFile(paths.root)
+        val modified = file.lastModified()
+        val length = file.length()
+        if (modified != seenModified || length != seenLength) {
+            merged = try { merge(builtin, CustomAppsCore.load(file)) } catch (_: Exception) { builtin }
+            seenModified = modified; seenLength = length
+        }
+        merged
+    }
+
+    fun custom(): List<CustomApp> = synchronized(lock) { CustomAppsCore.load(customFile(paths.root)) }
+
+    fun saveCustom(list: List<CustomApp>) = synchronized(lock) {
+        CustomAppsCore.save(customFile(paths.root), list)
+        seenModified = -1L
+    }
 
     private val dir = File(paths.root, "apps").also { it.mkdirs() }
 
@@ -143,6 +172,17 @@ class Apps(ctx: Context, private val paths: Paths) {
     }
 
     companion object {
+        private val lock = Any()
+
+        fun customFile(root: File) = File(root, CustomAppsCore.FILE)
+
+        /** [builtin] followed by [custom]; a definition carrying a built-in id never replaces it. */
+        fun merge(builtin: List<AppDef>, custom: List<CustomApp>): List<AppDef> {
+            val taken = builtin.mapTo(HashSet()) { it.id }
+            return builtin + custom.filter { it.id !in taken }
+                .map { parse(JSONArray().put(CustomAppsCore.toAppDefJson(it)).toString()).single() }
+        }
+
         fun parse(json: String): List<AppDef> {
             val arr = JSONArray(json)
             return (0 until arr.length()).map { i ->
@@ -171,6 +211,8 @@ class Apps(ctx: Context, private val paths: Paths) {
                     openable = o.optBoolean("openable", true),
                     authSetup = authSetupSpec(o.optJSONObject("authSetup")),
                     setupNotice = o.optBoolean("setupNotice", false),
+                    custom = o.optBoolean("custom", false),
+                    filesDir = o.optString("filesDir").ifEmpty { null },
                     connection = o.optJSONObject("connection")?.let { connection ->
                         ModuleConnection(connection.getString("username"), connection.getString("passwordFile"))
                     },
@@ -211,6 +253,7 @@ class Apps(ctx: Context, private val paths: Paths) {
                 (0 until a.length()).map { a.getJSONArray(it).let { b -> b.getString(0) to b.getString(1) } }
             }.orEmpty(),
             sysvipc = o.optBoolean("sysvipc"),
+            lowPorts = o.optBoolean("lowPorts"),
         )
 
         private fun JSONArray.strings() = (0 until length()).map(::getString)

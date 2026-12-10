@@ -218,4 +218,36 @@ class AppsTest {
         assertEquals("oci", apps[0].update.kind)
         assertEquals("manual", apps[1].update.kind)
     }
+
+    private fun catalogFile() = listOf(File("src/main/assets/apps.json"), File("app/src/main/assets/apps.json")).first(File::isFile)
+
+    @Test fun builtInIdsNeverUseTheCustomPrefixAndCarryNoCustomFields() {
+        val catalog = Apps.parse(catalogFile().readText())
+        assertTrue(catalog.none { it.id.startsWith(CustomAppsCore.ID_PREFIX) || it.id == "custom" })
+        assertTrue(catalog.none { it.custom || it.filesDir != null })
+        assertTrue(catalog.flatMap { it.services }.none { it.lowPorts })
+    }
+    @Test fun mergeAppendsCustomAndDropsIdClashes() {
+        val builtin = Apps.parse(catalogFile().readText())
+        val kuma = CustomAppsCore.fromJson(org.json.JSONObject("""{"id":"custom-kuma","name":"Kuma","image":"a/b:1","port":3001,"web":true}"""))
+        val merged = Apps.merge(builtin, listOf(kuma))
+        assertEquals(builtin.size + 1, merged.size)
+        assertEquals("custom-kuma", merged.last().id)
+        assertEquals(builtin.map { it.id }, merged.dropLast(1).map { it.id })
+        // A definition that somehow carries a built-in id (hand-edited file) never replaces the built-in.
+        val clash = CustomApp("immich", "Fake", "a/b:1", 2283, true, emptyList(), emptyMap(), emptyList(), "")
+        assertEquals(builtin.map { it.id }, Apps.merge(builtin, listOf(clash)).map { it.id })
+    }
+    @Test fun internalPortListCoversThePortsBuiltInScriptsUse() {
+        val text = catalogFile().readText()
+        // 5432 never appears in apps.json: it is the implicit default port of immich's "postgres" service.
+        for (p in CustomAppsCore.BUILTIN_INTERNAL_PORTS - 5432) assertTrue("$p", Regex("\\b$p\\b").containsMatchIn(text))
+        assertTrue(Apps.parse(text).single { it.id == "immich" }.services.any { it.name == "postgres" })
+        assertTrue(5432 in CustomAppsCore.BUILTIN_INTERNAL_PORTS)
+    }
+    @Test fun brokenCustomFileLeavesBuiltInsIntact() {
+        val builtin = Apps.parse(catalogFile().readText())
+        val f = File.createTempFile("custom", ".json").apply { writeText("{not json"); deleteOnExit() }
+        assertEquals(builtin.map { it.id }, Apps.merge(builtin, CustomAppsCore.load(f)).map { it.id })
+    }
 }

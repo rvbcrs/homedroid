@@ -431,7 +431,9 @@ class Domains(
         DomainsCore.pendingLoginBlock(t, blockedApps)?.let { return it }
         return when (t.optString("type")) {
             "deploy" -> deploys.get(t.optString("id"))?.let { Upstream.Proxy(it.port) } ?: Upstream.Missing("The deployment ${t.optString("id")} no longer exists")
-            "app" -> apps.catalog.firstOrNull { it.id == t.optString("id") }?.let { Upstream.Proxy(it.port) } ?: Upstream.Missing("Unknown app")
+            "app" -> apps.catalog.firstOrNull { it.id == t.optString("id") }
+                ?.let { if (it.port > 0) Upstream.Proxy(it.port) else Upstream.Missing("${it.name} has no port") }
+                ?: Upstream.Missing("Unknown app")
             "static" -> Upstream.Static(File(paths.www, t.optString("path")).path)
             "port" -> Upstream.Proxy(t.optInt("port"))
             else -> Upstream.Missing("No target")
