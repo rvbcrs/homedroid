@@ -1,0 +1,216 @@
+package dev.homedroid
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+
+/** A container image the user added as a module. */
+class CustomApp(
+    val id: String, val name: String, val image: String,
+    val port: Int?, val web: Boolean,
+    val volumes: List<String>, val env: Map<String, String>,
+    val command: List<String>, val size: String,
+)
+
+/** Model, validation and storage of user-defined image modules, kept free of Android so it can be tested. */
+object CustomAppsCore {
+    const val FILE = "custom-apps.json"
+    const val ID_PREFIX = "custom-"
+    const val FILES_DIR = "files"
+    const val MAX_APPS = 32
+    /** Internal ports hardcoded in built-in run scripts (immich, romm). */
+    val BUILTIN_INTERNAL_PORTS = setOf(3306, 5095, 5432, 6379, 6380)
+
+    private const val MAX_REF = 255
+    private const val MAX_NAME = 40
+    private const val MAX_ID_BASE = 32
+    private const val MAX_VOLUMES = 16
+    private const val MAX_PATH = 255
+    private const val MAX_ENV = 64
+    private const val MAX_ENV_VALUE = 4096
+    private const val MAX_ARGS = 32
+    private const val MAX_ARG = 1024
+
+    private val ID = Regex("custom-[a-z0-9]{1,$MAX_ID_BASE}")
+    private val DIGEST = Regex("sha256:[0-9a-f]{64}")
+    private val TAG = Regex("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
+    private val REF_NAME = Regex("[A-Za-z0-9._:/-]+")
+    private val ENV_KEY = Regex("[A-Za-z_][A-Za-z0-9_]{0,63}")
+
+    /** [code] is what the dashboard translates; [detail] is optional context for the English fallback. */
+    class Invalid(val code: String, val detail: String = "") : Exception(code)
+
+    /**
+     * Accepts `[registry/]repo:tag` and `...@sha256:<hex>`. Tag and registry are split the way
+     * [Oci] does it: a colon is a tag separator only after the last `/`.
+     */
+    fun checkRef(ref: String) {
+        if (ref.isEmpty() || ref.length > MAX_REF || ref.any { it.isWhitespace() || it.isISOControl() }) throw Invalid("ref_bad")
+        val at = ref.indexOf('@')
+        val name = if (at >= 0) ref.substring(0, at) else ref
+        if (name.isEmpty() || !REF_NAME.matches(name) || name.startsWith("/") || name.endsWith("/") || name.contains("//"))
+            throw Invalid("ref_bad")
+        val colon = name.lastIndexOf(':')
+        val tagged = colon > name.lastIndexOf('/')
+        if (at >= 0) {
+            // A tag next to a digest would end up in the repository name when pulled.
+            if (tagged || !DIGEST.matches(ref.substring(at + 1))) throw Invalid("ref_bad")
+            return
+        }
+        if (!tagged) throw Invalid("ref_floating")
+        val tag = name.substring(colon + 1)
+        if (name.substring(0, colon).let { it.isEmpty() || it.endsWith("/") } || !TAG.matches(tag)) throw Invalid("ref_bad")
+        if (tag == "latest") throw Invalid("ref_floating")
+    }
+
+    /** `custom-` plus the lower-cased alphanumerics of [name], numbered when [taken]. */
+    fun idFor(name: String, taken: Set<String>): String {
+        val base = name.lowercase().filter { it in 'a'..'z' || it in '0'..'9' }.take(MAX_ID_BASE).ifEmpty { "app" }
+        var id = ID_PREFIX + base
+        var n = 2
+        while (id in taken) {
+            val suffix = n++.toString()
+            id = ID_PREFIX + base.take(MAX_ID_BASE - suffix.length) + suffix
+        }
+        return id
+    }
+
+    fun fromJson(o: JSONObject): CustomApp {
+        val id = o.opt("id") as? String ?: ""
+        if (!ID.matches(id)) throw Invalid("id_bad")
+        val name = (o.opt("name") as? String ?: "").trim()
+        if (name.isEmpty() || name.length > MAX_NAME || name.any { it.isISOControl() }) throw Invalid("name_bad")
+        val image = o.opt("image") as? String ?: throw Invalid("ref_bad")
+        checkRef(image)
+        val port = port(o.opt("port"))
+        val web = port != null && o.optBoolean("web", false)
+        return CustomApp(id, name, image, port, web, volumes(o.opt("volumes")), env(o.opt("env")),
+            command(o.opt("command")), o.opt("size") as? String ?: "")
+    }
+
+    private fun port(v: Any?): Int? {
+        if (v == null || v == JSONObject.NULL) return null
+        if (v !is Int && v !is Long) throw Invalid("port_bad")
+        val p = (v as Number).toLong()
+        if (p < 1 || p > 65535) throw Invalid("port_bad")
+        if (p < 1024) throw Invalid("port_low")
+        return p.toInt()
+    }
+
+    private fun volumes(v: Any?): List<String> {
+        if (v == null) return emptyList()
+        if (v !is JSONArray || v.length() > MAX_VOLUMES) throw Invalid("volume_bad")
+        val out = ArrayList<String>()
+        for (i in 0 until v.length()) {
+            val path = v.opt(i) as? String ?: throw Invalid("volume_bad")
+            if (path.length > MAX_PATH || !path.startsWith("/") || path.endsWith("/") || path.any { it.isISOControl() }) throw Invalid("volume_bad")
+            if (path.substring(1).split('/').any { it.isEmpty() || it == "." || it == ".." }) throw Invalid("volume_bad")
+            out += path
+        }
+        if (out.map { volumeName(it) }.toSet().size != out.size) throw Invalid("volume_bad")
+        return out
+    }
+
+    private fun env(v: Any?): Map<String, String> {
+        if (v == null) return emptyMap()
+        if (v !is JSONObject || v.length() > MAX_ENV) throw Invalid("env_bad")
+        val out = LinkedHashMap<String, String>()
+        for (k in v.keys()) {
+            val value = v.opt(k) as? String ?: throw Invalid("env_bad")
+            if (!ENV_KEY.matches(k) || value.length > MAX_ENV_VALUE || '\u0000' in value) throw Invalid("env_bad")
+            out[k] = value
+        }
+        return out
+    }
+
+    private fun command(v: Any?): List<String> {
+        if (v == null) return emptyList()
+        if (v !is JSONArray || v.length() > MAX_ARGS) throw Invalid("command_bad")
+        return (0 until v.length()).map {
+            val arg = v.opt(it) as? String ?: throw Invalid("command_bad")
+            if (arg.isEmpty() || arg.length > MAX_ARG || '\u0000' in arg) throw Invalid("command_bad")
+            arg
+        }
+    }
+
+    fun toJson(a: CustomApp): JSONObject = JSONObject().apply {
+        put("id", a.id); put("name", a.name); put("image", a.image)
+        if (a.port != null) put("port", a.port)
+        put("web", a.web)
+        put("volumes", JSONArray(a.volumes))
+        put("env", JSONObject().also { e -> a.env.forEach { (k, v) -> e.put(k, v) } })
+        put("command", JSONArray(a.command))
+        put("size", a.size)
+    }
+
+    /** Never throws: a missing or damaged file means no custom modules, and bad entries are skipped. */
+    fun load(file: File, log: (String) -> Unit = {}): List<CustomApp> {
+        val array = try {
+            if (!file.isFile) return emptyList()
+            JSONArray(file.readText())
+        } catch (e: Exception) {
+            log("${file.name}: unreadable (${e.javaClass.simpleName})")
+            return emptyList()
+        }
+        val out = ArrayList<CustomApp>()
+        for (i in 0 until array.length()) {
+            if (out.size >= MAX_APPS) { log("${file.name}: more than $MAX_APPS entries, ignoring the rest"); break }
+            val app = try {
+                fromJson(array.optJSONObject(i) ?: throw Invalid("not_object"))
+            } catch (e: Invalid) {
+                log("${file.name}: entry $i skipped (${e.code})")
+                continue
+            }
+            if (out.any { it.id == app.id }) { log("${file.name}: entry $i skipped (duplicate ${app.id})"); continue }
+            out += app
+        }
+        return out
+    }
+
+    /** Writes beside the target and renames, so a crash never leaves half a file. */
+    fun save(file: File, apps: List<CustomApp>) {
+        file.absoluteFile.parentFile?.mkdirs()
+        val tmp = File(file.path + ".tmp")
+        tmp.writeText(JSONArray(apps.map { toJson(it) }).toString())
+        if (!tmp.renameTo(file)) throw IOException("cannot replace ${file.name}")
+    }
+
+    /** `/app/data` becomes `app-data`: the folder name under the module's volume directory. */
+    fun volumeName(guest: String): String {
+        val name = guest.trimStart('/').lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+        if (name.isEmpty()) throw Invalid("volume_bad")
+        return name
+    }
+
+    /** Shell-like split: whitespace separates, quotes group, a backslash escapes outside single quotes. */
+    fun splitCommand(line: String): List<String> {
+        val out = ArrayList<String>()
+        val cur = StringBuilder()
+        var inToken = false
+        var quote = ' '
+        var i = 0
+        while (i < line.length) {
+            val c = line[i++]
+            when {
+                quote == '\'' -> if (c == '\'') quote = ' ' else cur.append(c)
+                c == '\\' -> {
+                    if (i >= line.length) throw Invalid("command_bad")
+                    cur.append(line[i++]); inToken = true
+                }
+                quote == '"' -> if (c == '"') quote = ' ' else cur.append(c)
+                c == '\'' || c == '"' -> { quote = c; inToken = true }
+                c.isWhitespace() -> if (inToken) { out += cur.toString(); cur.setLength(0); inToken = false }
+                else -> { cur.append(c); inToken = true }
+            }
+        }
+        if (quote != ' ') throw Invalid("command_bad")
+        if (inToken) out += cur.toString()
+        return out
+    }
+
+    fun effectivePort(declared: Int): Int = declared
+
+    /** The label of whatever already uses [port], or null. Callers leave the module being edited out of [taken]. */
+    fun portConflict(port: Int, taken: Map<Int, String>): String? = taken[port]
+}
