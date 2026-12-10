@@ -2514,15 +2514,17 @@ function modUpdateBtn(x, busy) {
   return `<button class="${cls}" data-act="updateMod" data-id="${esc(x.id)}"${title} ${busy ? 'disabled' : ''}>${icon('sync')}Update</button>`;
 }
 function renderModAppsActsMarkup(m) {
-  const installed = (m?.apps || []).filter(x => x.installed);
-  if (!installed.length) return '';
+  const installed = (m?.apps || []).filter(x => x.installed), locale = moduleConnectionLocale();
+  const add = `<button class="btn sm" lang="${locale}" data-act="addCustomMod" ${m?.job?.running ? 'disabled' : ''}>${icon('plus')}${esc(customModuleCopy[locale].addImage)}</button>`;
+  if (!installed.length) return add;
   const busy = !!m.job?.running;
   const checking = !!m.updateChecking || installed.some(x => x.update?.status === 'checking');
   const outdated = installed.filter(x => x.update?.status === 'outdated');
   const allCurrent = installed.every(x => x.update?.status === 'current');
   const allLabel = outdated.length ? `Update all (${outdated.length})` : allCurrent ? 'All up to date' : 'Update all';
   const allIcon = allCurrent && !outdated.length ? 'check' : 'sync';
-  return `<button class="btn sm" data-act="checkModUpdates" ${busy || checking ? 'disabled' : ''}>${checking ? '<span class="spinner" aria-hidden="true"></span>Checking…' : `${icon('sync')}Check for updates`}</button>
+  return `${add}
+    <button class="btn sm" data-act="checkModUpdates" ${busy || checking ? 'disabled' : ''}>${checking ? '<span class="spinner" aria-hidden="true"></span>Checking…' : `${icon('sync')}Check for updates`}</button>
     <button class="btn ${outdated.length ? 'primary ' : ''}sm" data-act="updateAllMods" ${busy || !outdated.length ? 'disabled' : ''}>${icon(allIcon)}${allLabel}</button>`;
 }
 function moduleAvatar(id) {
@@ -3426,6 +3428,321 @@ async function minecraftSettings() {
   else await minecraftSaveServer(server, outcome.values);
 }
 
+/**
+ * Container images the user adds as modules (CustomModules.kt): every sentence of the Add image
+ * dialog and of a custom card, per browser language. Keys and {placeholders} match in all three.
+ * The phone answers with codes, translated here; its English text is the fallback.
+ */
+const customModuleCopy = {
+  en: {
+    addImage: 'Add image', badge: 'Custom', edit: 'Edit', delete: 'Delete', cancel: 'Cancel',
+    addTitle: 'Add an image', editTitle: 'Edit {name}',
+    image: 'Image', imageHint: 'A public image with a fixed version tag or a digest, such as louislam/uptime-kuma:1.23.16.',
+    check: 'Check', checking: 'Checking…', download: 'Download {size}',
+    name: 'Name',
+    port: 'Port', portHint: 'The port the app listens on. Leave it empty for an app without one, such as a bot.',
+    web: 'Has a web page', webHint: 'Shows an Open button on the module card.',
+    volumes: 'Data folders', volumesHint: 'Folders inside the image where the app keeps its data. Homedroid keeps them with the module, so they survive updates.',
+    volumeLabel: 'Folder inside the image', addVolume: 'Add folder',
+    env: 'Environment variables', envHint: 'Settings the app reads when it starts.', envKey: 'Name', envValue: 'Value', addEnv: 'Add variable',
+    imageEnv: 'Set by the image ({count})', remove: 'Remove',
+    advanced: 'Advanced', advancedHint: 'Start command',
+    command: 'Start command', commandHint: 'Replaces the entrypoint and command of the image. Leave it empty to use its own. Put quotes around an argument that contains spaces.',
+    trust: 'Homedroid does not review this image, and the image can read the data of other modules on this phone.',
+    addInstall: 'Add and install', save: 'Save', saveUpdate: 'Save and update',
+    adding: 'Installing {name}', saved: '{name} saved', updating: 'Updating {name}',
+    deleteTitle: 'Delete {name}?', deleteText: 'Its settings and the data it kept on this phone are deleted. This cannot be undone.', deleted: '{name} deleted',
+    warnNoPort: 'The image declares no port. If the app listens on one, enter it.',
+    warnManyPorts: 'The image declares several ports. The first one is filled in; change it if the app uses another one for its web page.',
+    warnLowPort: 'Homedroid cannot run images that listen on ports below 1024 yet. Many images let you change the port with an environment variable; set it, then enter the new port here.',
+    warnNoVolumes: 'The image declares no data folders. Add the folders where the app keeps its data, or that data is lost when the image is updated.',
+    warnInit: 'The image starts with /init, an init system such as s6-overlay, which probably will not start here. Try a start command under Advanced.',
+    errRefBad: 'That is not an image reference like ghcr.io/org/app:1.2.3.',
+    errRefFloating: 'Use a fixed version tag or a digest, not latest or no tag.',
+    errNoArch: 'This image has no version for the CPU of this phone.',
+    errNotFound: 'The registry has no such image or version.',
+    errGone: 'This custom module is no longer on the phone.',
+    errAuth: 'The registry asks for a login. Only public images can be added.',
+    errLayer: 'The image uses a layer format Homedroid cannot unpack.',
+    errNetwork: 'Could not reach the registry. Check the connection and try again.',
+    errTryLater: 'The registry is busy. Try again later.',
+    errName: 'Enter a name of up to 40 characters.',
+    errPort: 'Enter a port between 1024 and 65535, or leave it empty.',
+    errPortLow: 'Homedroid cannot run apps on ports below 1024 yet. Many images let you change the port with an environment variable.',
+    errPortTaken: 'Another app or module on this phone already uses this port. Many apps can listen on another port when you set an environment variable.',
+    errVolume: 'Data folders must be absolute paths like /data, each with its own name.',
+    errEnv: 'Check the variables: names use letters, digits and _ and do not start with a digit.',
+    errCommand: 'The start command is not valid. Check its quotes.',
+    errSize: 'The download size is not valid.',
+    errId: 'The module id is not valid.',
+    errTooMany: 'You can add up to 32 custom modules.',
+    errBusy: 'Another install is running. Try again when it finishes.',
+    errInstalled: 'Remove the module before you delete it.',
+    errDeleteFailed: 'The module was deleted, but some of its files could not be removed.',
+  },
+  'pt-BR': {
+    addImage: 'Adicionar imagem', badge: 'Personalizado', edit: 'Editar', delete: 'Excluir', cancel: 'Cancelar',
+    addTitle: 'Adicionar uma imagem', editTitle: 'Editar {name}',
+    image: 'Imagem', imageHint: 'Uma imagem pública com uma tag de versão fixa ou um digest, como louislam/uptime-kuma:1.23.16.',
+    check: 'Verificar', checking: 'Verificando…', download: 'Download de {size}',
+    name: 'Nome',
+    port: 'Porta', portHint: 'A porta em que o app escuta. Deixe em branco para um app sem porta, como um bot.',
+    web: 'Tem uma página web', webHint: 'Mostra o botão Abrir no cartão do módulo.',
+    volumes: 'Pastas de dados', volumesHint: 'Pastas dentro da imagem onde o app guarda os dados. O Homedroid as mantém com o módulo, então elas continuam após as atualizações.',
+    volumeLabel: 'Pasta dentro da imagem', addVolume: 'Adicionar pasta',
+    env: 'Variáveis de ambiente', envHint: 'Configurações que o app lê ao iniciar.', envKey: 'Nome', envValue: 'Valor', addEnv: 'Adicionar variável',
+    imageEnv: 'Definidas pela imagem ({count})', remove: 'Remover',
+    advanced: 'Avançado', advancedHint: 'Comando de inicialização',
+    command: 'Comando de inicialização', commandHint: 'Substitui o entrypoint e o comando da imagem. Deixe em branco para usar os da própria imagem. Coloque entre aspas um argumento que tenha espaços.',
+    trust: 'O Homedroid não revisa esta imagem, e ela pode ler os dados de outros módulos neste celular.',
+    addInstall: 'Adicionar e instalar', save: 'Salvar', saveUpdate: 'Salvar e atualizar',
+    adding: 'Instalando {name}', saved: '{name} salvo', updating: 'Atualizando {name}',
+    deleteTitle: 'Excluir {name}?', deleteText: 'As configurações e os dados que ele guardou neste celular são excluídos. Isso não pode ser desfeito.', deleted: '{name} excluído',
+    warnNoPort: 'A imagem não declara nenhuma porta. Se o app escuta em uma, informe-a.',
+    warnManyPorts: 'A imagem declara várias portas. A primeira foi preenchida; troque-a se o app usar outra para a página web.',
+    warnLowPort: 'O Homedroid ainda não consegue executar imagens que escutam em portas abaixo de 1024. Muitas imagens permitem trocar a porta com uma variável de ambiente; defina-a e informe a nova porta aqui.',
+    warnNoVolumes: 'A imagem não declara pastas de dados. Adicione as pastas onde o app guarda os dados, ou esses dados se perdem quando a imagem for atualizada.',
+    warnInit: 'A imagem inicia com /init, um sistema de init como o s6-overlay, que provavelmente não vai iniciar aqui. Tente um comando de inicialização em Avançado.',
+    errRefBad: 'Isso não é uma referência de imagem como ghcr.io/org/app:1.2.3.',
+    errRefFloating: 'Use uma tag de versão fixa ou um digest, e não latest nem uma imagem sem tag.',
+    errNoArch: 'Esta imagem não tem versão para a CPU deste celular.',
+    errNotFound: 'O registro não tem essa imagem ou versão.',
+    errGone: 'Este módulo personalizado não está mais no celular.',
+    errAuth: 'O registro pede login. Só é possível adicionar imagens públicas.',
+    errLayer: 'A imagem usa um formato de camada que o Homedroid não consegue descompactar.',
+    errNetwork: 'Não foi possível acessar o registro. Verifique a conexão e tente de novo.',
+    errTryLater: 'O registro está ocupado. Tente mais tarde.',
+    errName: 'Informe um nome de até 40 caracteres.',
+    errPort: 'Informe uma porta entre 1024 e 65535 ou deixe em branco.',
+    errPortLow: 'O Homedroid ainda não consegue executar apps em portas abaixo de 1024. Muitas imagens permitem trocar a porta com uma variável de ambiente.',
+    errPortTaken: 'Outro app ou módulo deste celular já usa esta porta. Muitos apps podem escutar em outra porta quando você define uma variável de ambiente.',
+    errVolume: 'As pastas de dados precisam ser caminhos absolutos como /data, cada uma com um nome próprio.',
+    errEnv: 'Confira as variáveis: os nomes usam letras, dígitos e _ e não começam com dígito.',
+    errCommand: 'O comando de inicialização não é válido. Confira as aspas.',
+    errSize: 'O tamanho do download não é válido.',
+    errId: 'O id do módulo não é válido.',
+    errTooMany: 'Você pode adicionar até 32 módulos personalizados.',
+    errBusy: 'Outra instalação está em andamento. Tente de novo quando ela terminar.',
+    errInstalled: 'Remova o módulo antes de excluí-lo.',
+    errDeleteFailed: 'O módulo foi excluído, mas alguns dos arquivos dele não puderam ser removidos.',
+  },
+  ar: {
+    addImage: 'إضافة صورة حاوية', badge: 'مخصّصة', edit: 'تعديل', delete: 'حذف', cancel: 'إلغاء',
+    addTitle: 'إضافة صورة حاوية', editTitle: 'تعديل {name}',
+    image: 'الصورة', imageHint: 'صورة عامة بوسم إصدار ثابت أو بملخّص (digest)، مثل louislam/uptime-kuma:1.23.16.',
+    check: 'تحقّق', checking: 'جارٍ التحقق…', download: 'حجم التنزيل {size}',
+    name: 'الاسم',
+    port: 'المنفذ', portHint: 'المنفذ الذي يستمع عليه التطبيق. اتركه فارغًا لتطبيق بلا منفذ، مثل روبوت.',
+    web: 'لديه صفحة ويب', webHint: 'يُظهر زر فتح في بطاقة الوحدة.',
+    volumes: 'مجلدات البيانات', volumesHint: 'مجلدات داخل الصورة يحفظ فيها التطبيق بياناته. يحفظها Homedroid مع الوحدة، فتبقى بعد التحديثات.',
+    volumeLabel: 'مجلد داخل الصورة', addVolume: 'إضافة مجلد',
+    env: 'متغيرات البيئة', envHint: 'إعدادات يقرؤها التطبيق عند بدء تشغيله.', envKey: 'الاسم', envValue: 'القيمة', addEnv: 'إضافة متغير',
+    imageEnv: 'تضبطها الصورة ({count})', remove: 'إزالة',
+    advanced: 'متقدم', advancedHint: 'أمر التشغيل',
+    command: 'أمر التشغيل', commandHint: 'يحل محل نقطة الدخول والأمر في الصورة. اتركه فارغًا لاستخدام ما في الصورة. ضع أي وسيط يحتوي على مسافات بين علامتي اقتباس.',
+    trust: 'لا يراجع Homedroid هذه الصورة، ويمكنها قراءة بيانات الوحدات الأخرى على هذا الهاتف.',
+    addInstall: 'إضافة وتثبيت', save: 'حفظ', saveUpdate: 'حفظ وتحديث',
+    adding: 'جارٍ تثبيت {name}', saved: 'تم حفظ {name}', updating: 'جارٍ تحديث {name}',
+    deleteTitle: 'حذف {name}؟', deleteText: 'تُحذف إعداداتها والبيانات التي حفظتها على هذا الهاتف. لا يمكن التراجع عن ذلك.', deleted: 'تم حذف {name}',
+    warnNoPort: 'لا تعلن الصورة عن أي منفذ. إذا كان التطبيق يستمع على منفذ، فأدخله.',
+    warnManyPorts: 'تعلن الصورة عن عدة منافذ. تم ملء أولها؛ غيّره إذا كان التطبيق يستخدم منفذًا آخر لصفحة الويب.',
+    warnLowPort: 'لا يستطيع Homedroid بعدُ تشغيل الصور التي تستمع على منافذ أقل من 1024. تتيح صور كثيرة تغيير المنفذ عبر متغير بيئة؛ اضبطه ثم أدخل المنفذ الجديد هنا.',
+    warnNoVolumes: 'لا تعلن الصورة عن مجلدات بيانات. أضف المجلدات التي يحفظ فيها التطبيق بياناته، وإلا ضاعت هذه البيانات عند تحديث الصورة.',
+    warnInit: 'تبدأ الصورة بـ /init، وهو نظام تهيئة مثل s6-overlay لن يعمل هنا على الأرجح. جرّب أمر تشغيل ضمن متقدم.',
+    errRefBad: 'هذا ليس مرجع صورة مثل ghcr.io/org/app:1.2.3.',
+    errRefFloating: 'استخدم وسم إصدار ثابتًا أو ملخّصًا (digest)، وليس latest ولا صورة بلا وسم.',
+    errNoArch: 'لا تتوفر لهذه الصورة نسخة لمعالج هذا الهاتف.',
+    errNotFound: 'لا يحتوي السجل على هذه الصورة أو هذا الإصدار.',
+    errGone: 'لم تعد هذه الوحدة المخصّصة موجودة على الهاتف.',
+    errAuth: 'يطلب السجل تسجيل الدخول. لا يمكن إضافة إلا الصور العامة.',
+    errLayer: 'تستخدم الصورة تنسيق طبقات لا يستطيع Homedroid فكّه.',
+    errNetwork: 'تعذّر الوصول إلى السجل. تحقّق من الاتصال وحاول مرة أخرى.',
+    errTryLater: 'السجل مشغول. حاول لاحقًا.',
+    errName: 'أدخل اسمًا لا يتجاوز 40 حرفًا.',
+    errPort: 'أدخل منفذًا بين 1024 و65535، أو اتركه فارغًا.',
+    errPortLow: 'لا يستطيع Homedroid بعدُ تشغيل التطبيقات على منافذ أقل من 1024. تتيح صور كثيرة تغيير المنفذ عبر متغير بيئة.',
+    errPortTaken: 'يستخدم تطبيق أو وحدة أخرى على هذا الهاتف هذا المنفذ بالفعل. يمكن لتطبيقات كثيرة الاستماع على منفذ آخر عند ضبط متغير بيئة.',
+    errVolume: 'يجب أن تكون مجلدات البيانات مسارات مطلقة مثل /data، ولكل منها اسم خاص بها.',
+    errEnv: 'راجع المتغيرات: تتكون الأسماء من أحرف وأرقام و_ ولا تبدأ برقم.',
+    errCommand: 'أمر التشغيل غير صالح. تحقّق من علامات الاقتباس.',
+    errSize: 'حجم التنزيل غير صالح.',
+    errId: 'معرّف الوحدة غير صالح.',
+    errTooMany: 'يمكنك إضافة 32 وحدة مخصّصة على الأكثر.',
+    errBusy: 'هناك تثبيت آخر قيد التشغيل. حاول مرة أخرى عند انتهائه.',
+    errInstalled: 'أزل الوحدة قبل حذفها.',
+    errDeleteFailed: 'حُذفت الوحدة، لكن تعذّرت إزالة بعض ملفاتها.',
+  },
+};
+const CUSTOM_ERRORS = {ref_bad: 'errRefBad', ref_floating: 'errRefFloating', no_arch: 'errNoArch', not_found: 'errNotFound',
+  auth_required: 'errAuth', layer_unsupported: 'errLayer', network: 'errNetwork', try_later: 'errTryLater',
+  name_bad: 'errName', port_bad: 'errPort', port_low: 'errPortLow', port_taken: 'errPortTaken', volume_bad: 'errVolume',
+  env_bad: 'errEnv', command_bad: 'errCommand', too_many: 'errTooMany', busy: 'errBusy', installed: 'errInstalled',
+  size_bad: 'errSize', id_bad: 'errId', delete_failed: 'errDeleteFailed'};
+const CUSTOM_WARNINGS = {no_port: 'warnNoPort', many_ports: 'warnManyPorts', low_port: 'warnLowPort',
+  no_volumes: 'warnNoVolumes', init_entrypoint: 'warnInit'};
+const customFill = (text, values = {}) => String(text).replace(/\{(\w+)\}/g, (m, k) => k in values ? String(values[k]) : m);
+/** A refused call in the page's language; a code the page does not know keeps the phone's own text. */
+function customErrorText(e, copy) {
+  // not_found is a module that is gone (404) or, from an image check, an image the registry lacks.
+  const key = e?.code === 'not_found' && e.status === 404 ? 'errGone' : CUSTOM_ERRORS[e?.code];
+  return key && copy[key] ? copy[key] : e?.message || String(e);
+}
+const customVolumeRow = (path, copy) => `<div class="row" data-row data-custom-volume>
+          <input class="mono" dir="ltr" value="${esc(path)}" placeholder="/data" aria-label="${esc(copy.volumeLabel)}" style="flex:1;min-width:0" spellcheck="false" autocomplete="off">
+          <button type="button" class="btn ghost sm icon danger" data-act="rowDel" title="${esc(copy.remove)}" aria-label="${esc(copy.remove)}">${icon('x')}</button></div>`;
+const customEnvRow = (k, v, copy) => `<div class="rowedit" data-row data-custom-env>
+          <input data-k class="mono" dir="ltr" value="${esc(k)}" placeholder="${esc(copy.envKey)}" aria-label="${esc(copy.envKey)}" spellcheck="false" autocomplete="off">
+          <input data-v class="mono" dir="auto" value="${esc(v)}" placeholder="${esc(copy.envValue)}" aria-label="${esc(copy.envValue)}" spellcheck="false" autocomplete="off">
+          <button type="button" class="btn ghost sm icon danger" data-act="rowDel" title="${esc(copy.remove)}" aria-label="${esc(copy.remove)}">${icon('x')}</button></div>`;
+/**
+ * Step 2 of the dialog, pre-filled from the image check (adding) or the stored definition (editing,
+ * with the image field on top). values: {name, image, port, web, volumes, env, commandLine} plus,
+ * when known, the image's size, warnings and own environment (imageEnv).
+ */
+function customFormHtml(values, copy, {editing}) {
+  const label = text => `<span style="font-size:calc(12.5px * var(--fs));font-weight:550;color:var(--text-2)">${esc(text)}</span>`;
+  const group = inner => `<div style="display:flex;flex-direction:column;gap:6px">${inner}</div>`;
+  const notice = (ic, text) => `<div class="notice">${icon(ic)}<span>${esc(text)}</span></div>`;
+  const env = Object.entries(values.env || {}), imageEnv = Object.entries(values.imageEnv || {});
+  return `${editing
+      ? `<label class="field">${esc(copy.image)}<input name="image" required maxlength="255" class="mono" dir="ltr" value="${esc(values.image)}" spellcheck="false" autocomplete="off" autocapitalize="off">
+        <span class="hint">${esc(copy.imageHint)}</span></label>`
+      : `<input type="hidden" name="image" value="${esc(values.image)}">`}
+      <div class="chips">${editing ? '' : `<span class="chip mono" dir="ltr">${esc(values.image)}</span>`}${values.size ? `<span class="chip">${icon('download')}${esc(customFill(copy.download, {size: values.size}))}</span>` : ''}</div>
+      ${(values.warnings || []).filter(w => CUSTOM_WARNINGS[w]).map(w => notice('alert', copy[CUSTOM_WARNINGS[w]])).join('')}
+      <label class="field">${esc(copy.name)}<input name="modName" required maxlength="40" value="${esc(values.name)}" spellcheck="false" autocomplete="off"></label>
+      <label class="field">${esc(copy.port)}<input name="port" type="number" min="1" max="65535" step="1" inputmode="numeric" dir="ltr" value="${esc(values.port ?? '')}">
+        <span class="hint">${esc(copy.portHint)}</span></label>
+      <label class="check"><input type="checkbox" name="web"${values.web ? ' checked' : ''}${values.port == null ? ' disabled' : ''}><span>${esc(copy.web)}<br><span class="hint">${esc(copy.webHint)}</span></span></label>
+      ${group(`${label(copy.volumes)}<span class="hint">${esc(copy.volumesHint)}</span>
+        ${(values.volumes || []).map(v => customVolumeRow(v, copy)).join('')}
+        <button type="button" class="btn ghost sm" style="align-self:flex-start" data-custom-add="volume">${icon('plus')}${esc(copy.addVolume)}</button>`)}
+      ${group(`${label(copy.env)}<span class="hint">${esc(copy.envHint)}</span>
+        ${(env.length ? env : [['', '']]).map(([k, v]) => customEnvRow(k, v, copy)).join('')}
+        <button type="button" class="btn ghost sm" style="align-self:flex-start" data-custom-add="env">${icon('plus')}${esc(copy.addEnv)}</button>
+        ${imageEnv.length ? `<details><summary class="hint">${esc(customFill(copy.imageEnv, {count: imageEnv.length}))}</summary>
+          <pre class="mono" dir="ltr" style="margin:6px 0 0;white-space:pre-wrap;word-break:break-all">${esc(imageEnv.map(([k, v]) => `${k}=${v}`).join('\n'))}</pre></details>` : ''}`)}
+      <details class="mc-advanced"${values.commandLine ? ' open' : ''}>
+        <summary><span class="mc-advanced-head"><span class="mc-advanced-title">${esc(copy.advanced)}</span><span class="hint">${esc(copy.advancedHint)}</span></span>
+          <span class="mc-advanced-chev" aria-hidden="true">${icon('chev-right')}</span></summary>
+        <div class="mc-advanced-body"><label class="field">${esc(copy.command)}<input name="commandLine" class="mono" dir="ltr" value="${esc(values.commandLine || '')}" spellcheck="false" autocomplete="off" autocapitalize="off">
+          <span class="hint">${esc(copy.commandHint)}</span></label></div>
+      </details>
+      <div class="notice bad hidden" role="alert" data-custom-error></div>
+      ${notice('shield', copy.trust)}`;
+}
+/**
+ * What the form holds, as the phone's create and edit calls take it. The start command goes as the
+ * typed line only: the phone prefers `command` when both are sent, so an edited line would be lost.
+ */
+function customFormValues(form) {
+  const f = form.elements, port = String(f.port.value).trim(), env = {};
+  for (const r of form.querySelectorAll('[data-custom-env]')) {
+    const k = r.querySelector('[data-k]').value.trim(), v = r.querySelector('[data-v]').value;
+    if (k || v) env[k] = v;
+  }
+  return {
+    name: f.modName.value.trim(), image: f.image.value.trim(),
+    port: port === '' ? null : Number(port), web: port !== '' && !!f.web.checked,
+    volumes: [...form.querySelectorAll('[data-custom-volume] input')].map(i => i.value.trim()).filter(Boolean),
+    env, commandLine: f.commandLine.value,
+  };
+}
+/** The Add image dialog (no [id]) or the Edit form of a custom module. A refusal stays in the dialog, with what was typed. */
+async function customModuleDialog(id) {
+  const locale = moduleConnectionLocale(), copy = customModuleCopy[locale], at = node;
+  let stored = null;
+  if (id !== undefined) {
+    try { stored = await api(`modules/custom/${encodeURIComponent(id)}`, {at}); }
+    catch (e) { toast(customErrorText(e, copy), true); return; }
+  }
+  const dlg = $('#modal'), form = $('#modalForm');
+  // submit is what the primary button of the step shown does; busyLabel is its text meanwhile.
+  // closed: the dialog was dismissed while a call ran, so its answer must not touch #modal again.
+  let submit, busyLabel = null, closed = false;
+  const paint = (title, body, primary) => {
+    form.innerHTML = `<div lang="${locale}" dir="${locale === 'ar' ? 'rtl' : 'ltr'}">
+    <div class="dlg-head"><h3 id="modalTitle">${esc(title)}</h3></div>
+    <div class="dlg-body">${body}</div>
+    <div class="dlg-foot"><button class="btn primary" value="ok" data-custom-primary>${esc(primary)}</button>
+      <button class="btn" value="cancel" formnovalidate>${esc(copy.cancel)}</button></div></div>`;
+  };
+  const finish = message => { if (!closed) dlg.close('ok'); toast(message); refresh(); };
+  const step2 = values => {
+    paint(stored ? customFill(copy.editTitle, {name: stored.name}) : copy.addTitle, customFormHtml(values, copy, {editing: !!stored}), stored ? copy.save : copy.addInstall);
+    const f = form.elements, primary = $('[data-custom-primary]', form);
+    f.port.oninput = () => { f.web.disabled = f.port.value === ''; };
+    if (stored) f.image.oninput = () => { primary.textContent = f.image.value.trim() === stored.image ? copy.save : copy.saveUpdate; };
+    for (const [kind, row] of [['volume', () => customVolumeRow('', copy)], ['env', () => customEnvRow('', '', copy)]]) {
+      const add = $(`[data-custom-add="${kind}"]`, form);
+      add.onclick = () => { add.insertAdjacentHTML('beforebegin', row()); add.previousElementSibling?.querySelector('input')?.focus(); };
+    }
+    busyLabel = null;
+    submit = async () => {
+      const body = customFormValues(form);
+      if (stored) {
+        const r = await api(`modules/custom/${encodeURIComponent(id)}`, {method: 'POST', body, at});
+        finish(customFill(r.updating ? copy.updating : copy.saved, {name: body.name}));
+      } else {
+        // The size from the check spares the phone a second registry round trip.
+        await api('modules/custom', {method: 'POST', body: {...body, size: values.size}, at});
+        finish(customFill(copy.adding, {name: body.name}));
+      }
+    };
+    $('input:not([type=hidden])', form)?.focus();
+  };
+  const step1 = () => {
+    paint(copy.addTitle, `<label class="field">${esc(copy.image)}<input name="image" required maxlength="255" class="mono" dir="ltr" placeholder="ghcr.io/org/app:1.2.3" spellcheck="false" autocomplete="off" autocapitalize="off">
+        <span class="hint">${esc(copy.imageHint)}</span></label>
+      <div class="notice bad hidden" role="alert" data-custom-error></div>`, copy.check);
+    busyLabel = copy.checking;
+    submit = async () => {
+      const info = await api('modules/custom/inspect', {method: 'POST', body: {image: form.elements.image.value.trim()}, at});
+      if (closed) return;
+      step2({name: info.name, image: info.image, port: info.port ?? null, web: info.port != null, volumes: info.volumes || [], env: {},
+        commandLine: '', size: info.size, warnings: info.warnings, imageEnv: info.env});
+    };
+  };
+  form.onsubmit = async e => {
+    if (e.submitter && e.submitter.value !== 'ok') return; // Cancel closes the dialog as usual
+    e.preventDefault();
+    const btn = $('[data-custom-primary]', form), label = btn.textContent, error = $('[data-custom-error]', form);
+    btn.disabled = true; error.classList.add('hidden');
+    if (busyLabel) btn.textContent = busyLabel;
+    try { await submit(); }
+    catch (x) {
+      if (closed) { toast(customErrorText(x, copy), true); return; }
+      btn.textContent = label;
+      error.innerHTML = `${icon('alert')}<span>${esc(customErrorText(x, copy))}</span>`;
+      error.classList.remove('hidden'); error.scrollIntoView({block: 'nearest'});
+    } finally { btn.disabled = false; }
+  };
+  dlg.onclose = () => { closed = true; form.onsubmit = null; form.replaceChildren(); };
+  if (stored) {
+    step2({name: stored.name, image: stored.image, port: stored.port ?? null, web: !!stored.web, volumes: stored.volumes || [],
+      env: stored.env || {}, commandLine: stored.commandLine || '', size: stored.size});
+  } else step1();
+  dlg.returnValue = '';
+  dlg.showModal();
+}
+/** Deletes a custom module that is not installed, after a question naming it. */
+async function customModuleDelete(x) {
+  const locale = moduleConnectionLocale(), copy = customModuleCopy[locale], at = node;
+  const r = await ask({title: customFill(copy.deleteTitle, {name: x.name}), text: copy.deleteText, confirm: copy.delete, cancel: copy.cancel, locale, danger: true});
+  if (!r) return;
+  try {
+    await api(`modules/custom/${encodeURIComponent(x.id)}/delete`, {method: 'POST', at});
+    toast(customFill(copy.deleted, {name: x.name}));
+  } catch (e) { toast(customErrorText(e, copy), true); }
+  refresh();
+}
+/** A custom module card's own buttons: Edit, and Delete while it is not installed. */
+function customCardActions(x, locale, busy) {
+  const copy = customModuleCopy[locale], off = busy ? ' disabled' : '';
+  return `<button class="btn sm" lang="${locale}" data-act="editCustomMod" data-id="${esc(x.id)}"${off}>${icon('edit')}${esc(copy.edit)}</button>${x.installed ? ''
+    : `<button class="btn ghost sm danger" style="margin-left:auto" lang="${locale}" data-act="deleteCustomMod" data-id="${esc(x.id)}"${off}>${icon('trash')}${esc(copy.delete)}</button>`}`;
+}
+
 function modCard(x) {
   const busy = modules.job.running;
   const locale = moduleConnectionLocale(), copy = moduleConnectionCopy[locale], mcCopy = minecraftServerCopy[locale];
@@ -3443,10 +3760,10 @@ function modCard(x) {
   return `<div class="card mod">
     <div class="mod-head">
       ${moduleAvatar(x.id)}
-      <div class="grow"><div class="title ellipsis"${localized?.name ? ` lang="${locale}"` : ''}>${esc(localized?.name || x.name)}</div>${state}</div>
+      <div class="grow"><div class="title ellipsis"${localized?.name ? ` lang="${locale}"` : ''}>${esc(localized?.name || x.name)}</div>${state}${x.custom ? ` <span class="badge plain" lang="${locale}">${esc(customModuleCopy[locale].badge)}</span>` : ''}</div>
       ${x.installed ? `<button class="switch" role="switch" aria-checked="${x.enabled}" aria-label="${esc(x.name)} on" title="Turn ${x.enabled ? 'off' : 'on'}" data-act="toggleMod" data-id="${esc(x.id)}"></button>` : ''}
     </div>
-    <div class="desc"${(x.id === 'mosquitto' || localized) ? ` lang="${locale}"` : ''}>${esc(x.id === 'mosquitto' ? copy.mosquitto : (localized?.description || x.description))}</div>
+    ${x.custom ? `<div class="desc mono" dir="ltr" style="overflow-wrap:anywhere">${esc(x.image)}</div>` : `<div class="desc"${(x.id === 'mosquitto' || localized) ? ` lang="${locale}"` : ''}>${esc(x.id === 'mosquitto' ? copy.mosquitto : (localized?.description || x.description))}</div>`}
     ${chips.length ? `<div class="chips">${chips.join('')}</div>` : ''}
     ${modResources(x.resources, x.id === 'mosquitto' ? {text: copy.mosquittoNote, locale} : localized ? {text: localized.note, locale} : null)}
     ${notice ? `<div class="notice"${notice.locale ? ` lang="${notice.locale}"` : ''}>${icon('alert')}<span>${esc(notice.text)}</span></div>` : ''}
@@ -3468,7 +3785,7 @@ function modCard(x) {
       ${x.id === 'tailscale' && x.enabled ? `<button class="btn sm" data-act="tsSettings">${icon('settings')}Settings</button>` : ''}
       ${x.id === 'tailscale' && x.tailscale?.status?.state === 'Running' ? `<button class="btn ghost sm" data-act="tsLogout">Log out</button>` : ''}
       ${GUIDES[x.id] ? `<button class="btn ghost sm" data-act="guide" data-id="${esc(x.id)}">${icon('book')}Setup guide</button>` : ''}
-      ${videoGuideLink(x.id)}
+      ${videoGuideLink(x.id)}${x.custom ? customCardActions(x, locale, busy) : ''}
       ${x.kind === 'app' && x.installed ? `
         ${x.id === 'minecraft' ? '' : modUpdateBtn(x, busy)}
         <button class="btn ghost sm" style="margin-left:auto" data-act="clearMod" data-id="${esc(x.id)}" ${busy ? 'disabled' : ''}>Clear data</button>
@@ -4673,14 +4990,15 @@ async function renderPlacement(c) {
   const depCell = id => p => { const d = p.deploys?.find(x => x.id === id); return d ? badge(d.error ? 'failed' : d.state) : null; };
   const catalog = phones.find(p => p.modules)?.modules.apps || [];
   const deployIds = [...new Map(phones.flatMap(p => p.deploys || []).map(d => [d.id, d])).values()];
-  const rows = catalog.map(a => ({kind: 'app', id: a.id, name: a.name, cell: appCell(a.id), library: a.storageLabel}))
+  // A custom module stays on the phone it was added on: no Move or Install on… for it.
+  const rows = catalog.map(a => ({kind: 'app', id: a.id, name: a.name, cell: appCell(a.id), library: a.storageLabel, custom: !!a.custom}))
     .concat(deployIds.map(d => ({kind: 'deploy', id: d.id, name: d.name, cell: depCell(d.id)})));
   setHTML($('#clPlacement'), `<thead><tr><th>App</th>${phones.map(p => `<th>${esc(p.name)}</th>`).join('')}<th></th></tr></thead><tbody>`
     + rows.map(r => {
       const has = phones.some(p => p.online && r.cell(p));
       return `<tr><td><div class="name">${esc(r.name)}</div><div class="hint">${r.kind === 'app' ? 'App' : 'Deployment'}</div></td>
         ${phones.map(p => `<td>${where(p, r.cell)}</td>`).join('')}
-        <td><button class="btn sm" data-act="placeApp" data-kind="${r.kind}" data-id="${esc(r.id)}">${has ? 'Move…' : 'Install on…'}</button></td></tr>`;
+        <td>${r.custom ? '' : `<button class="btn sm" data-act="placeApp" data-kind="${r.kind}" data-id="${esc(r.id)}">${has ? 'Move…' : 'Install on…'}</button>`}</td></tr>`;
     }).join('') + '</tbody>');
 }
 /** Picks phones for moving (or installing) an app or deployment, then starts it on the target phone. */
@@ -5160,6 +5478,9 @@ const ACT = {
   removeMod: b => removeMod(findMod(b.dataset.id)),
   mcEula: () => minecraftEula(),
   mcSettings: () => minecraftSettings(),
+  addCustomMod: () => customModuleDialog(),
+  editCustomMod: b => customModuleDialog(b.dataset.id),
+  deleteCustomMod: b => customModuleDelete(findMod(b.dataset.id)),
   newDeploy: () => newDeploy(),
   redeploy: b => run(api(`deploys/${b.dataset.id}/redeploy`, {method: 'POST'}), 'Redeploying ' + b.dataset.name),
   wolEdit: b => wolForm(wolDevices.find(d => d.id === b.dataset.id)),
