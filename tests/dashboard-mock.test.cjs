@@ -809,6 +809,13 @@ test('custom image modules: inspect, add, edit, delete', async t => {
   await f.waitFor('job', j => !j.running);
   const noWeb = (await f.request('modules')).data.apps.find(a => a.id === 'custom-uptimekuma2');
   assert.equal(noWeb.openable, false);
+  // As CustomAppsCore.fromJson: web is off unless asked for, and a module without a port is never web.
+  for (const [name, body] of [['Omitted', {port: 9200}], ['Portless', {web: true}]]) {
+    const r = await f.request('modules/custom', 'POST', {name, image: 'example/tool:2', ...body});
+    assert.equal(r.status, 200, name); await f.waitFor('job', j => !j.running);
+    assert.equal((await f.request('modules')).data.apps.find(x => x.id === r.data.id).openable, false, name);
+    assert.equal((await f.request('modules/custom/' + r.data.id)).data.web, false, name);
+  }
   assert.equal((await f.request('modules/custom/custom-uptimekuma2/delete', 'POST')).data.code, 'installed');
   await f.request('modules/custom-uptimekuma2/remove', 'POST', {}); await f.waitFor('job', j => !j.running);
   assert.equal((await f.request('modules/custom/custom-uptimekuma2/delete', 'POST')).data.ok, true);

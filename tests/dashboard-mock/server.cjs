@@ -221,7 +221,7 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800, s
         for (const x of [8096, 8123, 2019, 2283, 5432, 6379, 8022, 8081, 8091]) if (!owners.has(x)) owners.set(x, 'Homedroid');
         if (owners.has(port)) refuse(409, 'port_taken', `Port ${port} is already used by ${owners.get(port)}. Many apps can listen on another port when you set an environment variable.`);
       }
-      return {id, name, image, port, web: body.web !== false, volumes: body.volumes ?? [], env: body.env ?? {}, command};
+      return {id, name, image, port, web: port !== null && body.web === true, volumes: body.volumes ?? [], env: body.env ?? {}, command};
     };
     const defOf = (c, size) => ({...c, description: `Container image ${c.image}`, port: c.port ?? 0, openable: c.web, size, custom: true});
     const one = id => customs().find(a => a.def.id === id) || refuse(404, 'not_found', `No custom module ${id}`);
