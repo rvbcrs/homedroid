@@ -250,4 +250,67 @@ object CustomAppsCore {
 
     /** The label of whatever already uses [port], or null. Callers leave the module being edited out of [taken]. */
     fun portConflict(port: Int, taken: Map<Int, String>): String? = taken[port]
+
+    /**
+     * Every port a custom module may not use, labelled with its owner. A port with several owners
+     * keeps the most specific label: built-in module names, deployments and custom modules before
+     * "a built-in module" and "Homedroid". [exceptId] (the module being edited) is left out.
+     */
+    fun takenPorts(
+        builtin: Map<Int, String>, deploys: Map<Int, String>, reserved: Set<Int>,
+        custom: List<CustomApp>, exceptId: String?,
+    ): Map<Int, String> {
+        val out = LinkedHashMap<Int, String>()
+        fun add(port: Int, owner: String) { if (port !in out) out[port] = owner }
+        builtin.forEach { (port, name) -> add(port, name) }
+        deploys.forEach { (port, name) -> add(port, name) }
+        custom.filter { it.id != exceptId }.forEach { c -> c.port?.let { add(effectivePort(it), c.name) } }
+        BUILTIN_INTERNAL_PORTS.forEach { add(it, "a built-in module") }
+        reserved.forEach { add(it, "Homedroid") }
+        return out
+    }
+
+    /** Warning codes for the form, from what the image declares. */
+    fun warnings(ports: List<Int>, volumes: List<String>, entrypoint: List<String>): List<String> = buildList {
+        if (ports.isEmpty()) add("no_port")
+        if (ports.size > 1) add("many_ports")
+        if (ports.isNotEmpty() && ports[0] < 1024) add("low_port")
+        if (volumes.isEmpty()) add("no_volumes")
+        if (entrypoint.firstOrNull() == "/init") add("init_entrypoint")
+    }
+
+    /** `ghcr.io/louislam/uptime-kuma:1.23.16` becomes "Uptime Kuma": the last part of the repository name. */
+    fun suggestName(ref: String): String {
+        val name = ref.substringBefore('@')
+        val repo = if (name.lastIndexOf(':') > name.lastIndexOf('/')) name.substringBeforeLast(':') else name
+        return repo.substringAfterLast('/').split('-', '_', '.').filter { it.isNotEmpty() }
+            .joinToString(" ") { word -> word.replaceFirstChar { it.uppercaseChar() } }
+            .take(MAX_NAME).trim()
+    }
+
+    /**
+     * The opposite of [splitCommand]: an argument that is empty or holds whitespace, a quote or a
+     * backslash is put in double quotes, with `"` and `\` escaped.
+     */
+    fun joinCommand(args: List<String>): String = args.joinToString(" ") { arg ->
+        if (arg.isNotEmpty() && arg.none { it.isWhitespace() || it == '"' || it == '\'' || it == '\\' }) arg
+        else "\"" + arg.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+    }
+
+    /**
+     * A definition sent by the dashboard, given the [id] the server chose. An explicit null for
+     * volumes, env or command means empty, and a `commandLine` string is split when no `command`
+     * list is sent. Throws [Invalid] like [fromJson].
+     */
+    fun fromRequest(body: JSONObject, id: String): CustomApp {
+        val o = JSONObject(body.toString())
+        for (key in listOf("volumes", "env", "command")) if (o.isNull(key)) o.remove(key)
+        val line = o.opt("commandLine")
+        o.remove("commandLine")
+        if (!o.has("command") && line != null && line != JSONObject.NULL) {
+            o.put("command", JSONArray(splitCommand(line as? String ?: throw Invalid("command_bad"))))
+        }
+        o.put("id", id)
+        return fromJson(o)
+    }
 }

@@ -22,6 +22,7 @@ class Dashboard(private val ctx: Context) {
     private val apps = Apps(ctx, paths)
     private val deploys = Deploys(ctx, paths)
     private val deployApi = DeployApi(ctx, paths)
+    private val customModules = CustomModules(ctx, paths, apps, deploys, cfg)
     private val alpine = Alpine(ctx, paths)
     private val files = FileBrowser(ctx, paths)
     private val ssh = SshAdmin(paths, alpine)
@@ -250,6 +251,7 @@ class Dashboard(private val ctx: Context) {
                 if (r.query["check"] == "1") AppUpdates.maybeCheckAsync(ctx, force = false)
                 Response.json(modules())
             }
+            seg.size >= 2 && seg[0] == "modules" && seg[1] == "custom" -> customModules.handle(r, seg.drop(2))
             r.method == "POST" && seg == listOf("modules", "check-updates") -> checkModuleUpdates()
             r.method == "POST" && seg == listOf("modules", "update-all") -> updateAllModules(r)
             r.method == "GET" && seg.size == 3 && seg[0] == "modules" && seg[2] == "export" -> exportApp(seg[1], r, peer)
@@ -413,6 +415,7 @@ class Dashboard(private val ctx: Context) {
                 .put("storageDir", cfg.storageDir(a) ?: JSONObject.NULL)
                 .put("sharedWith", jsonArray(apps.sharing(a).map { it.name }))
                 .put("setupNotice", SetupNoticeCore.visible(a.setupNotice, installed, apps.dataDir(a)))
+            if (a.custom) o.put("custom", true).put("image", a.images["server"])
             var mcState: MinecraftCore.State? = null
             if (installed) {
                 AppUpdates.statusFor(ctx, apps, alpine, a)?.let { o.put("update", it.toJson()) }
@@ -848,6 +851,7 @@ class Dashboard(private val ctx: Context) {
     private fun exportApp(id: String, r: Request, peer: Peer?): Response {
         if (peer == null) return Response.error(403, "Only other phones in the cluster can copy an app's data")
         val app = apps.catalog.firstOrNull { it.id == id } ?: return Response.error(404, "no module $id")
+        if (app.custom) return Response.error(409, CUSTOM_STAYS)
         if (!apps.isInstalled(app)) return Response.error(409, "${app.name} isn't installed on ${cluster.name}")
         val library = r.query["library"] == "1"
         val roots = apps.archiveRoots(app, cfg, alpine, library)
@@ -871,6 +875,7 @@ class Dashboard(private val ctx: Context) {
         if (Jobs.running) return Response.error(409, "Another job is running on ${cluster.name}; wait for it to finish")
         if (kind == "modules") {
             val app = apps.catalog.firstOrNull { it.id == id } ?: return Response.error(404, "no module $id")
+            if (app.custom) return Response.error(409, CUSTOM_STAYS)
             val arch = Oci.archFor(paths.libDir)
             if (app.arches.isNotEmpty() && arch !in app.arches) return Response.error(409, "${app.name} isn't available for ${cluster.name}'s CPU ($arch)")
         } else {
@@ -1028,13 +1033,6 @@ class Dashboard(private val ctx: Context) {
         return Response.ok()
     }
 
-    private fun portFree(port: Int) = try {
-        java.net.ServerSocket(port).close()
-        true
-    } catch (_: java.io.IOException) {
-        false
-    }
-
     private fun cameraRoute(r: Request, seg: List<String>): Response {
         if (!cfg.cameraEnabled) return Response.error(409, "Enable the IPCam module first")
         val service = CameraService.instance
@@ -1165,6 +1163,15 @@ class Dashboard(private val ctx: Context) {
             }
         }
 
+        /** Whether nothing on the phone listens on [port] right now. */
+        internal fun portFree(port: Int) = try {
+            java.net.ServerSocket(port).close()
+            true
+        } catch (_: java.io.IOException) {
+            false
+        }
+
+        private const val CUSTOM_STAYS = "Custom modules stay on the phone they were added on"
         private const val COOKIE = "homedroid_session"
         private val VENDOR = setOf("xterm.js", "xterm.css", "addon-fit.js", "JetBrainsMono-Regular.woff2")
 

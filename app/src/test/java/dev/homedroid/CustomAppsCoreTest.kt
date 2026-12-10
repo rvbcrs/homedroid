@@ -147,4 +147,63 @@ class CustomAppsCoreTest {
         val none = CustomAppsCore.fromJson(def("port" to JSONObject.NULL))
         assertFalse(Apps.parse(JSONArray().put(CustomAppsCore.toAppDefJson(none)).toString()).single().services.single().lowPorts)
     }
+    @Test fun warningsFollowWhatTheImageDeclares() {
+        fun w(ports: List<Int>, volumes: List<String>, ep: List<String>) = CustomAppsCore.warnings(ports, volumes, ep)
+        assertEquals(emptyList<String>(), w(listOf(3001), listOf("/data"), listOf("node")))
+        assertEquals(listOf("no_port", "no_volumes"), w(emptyList(), emptyList(), emptyList()))
+        assertEquals(listOf("many_ports", "low_port", "init_entrypoint"), w(listOf(80, 443), listOf("/config"), listOf("/init")))
+    }
+    @Test fun suggestsAReadableName() {
+        assertEquals("Uptime Kuma", CustomAppsCore.suggestName("ghcr.io/louislam/uptime-kuma:1.23.16"))
+        assertEquals("Nginx", CustomAppsCore.suggestName("nginx@sha256:" + "a".repeat(64)))
+        assertEquals("My App", CustomAppsCore.suggestName("localhost:5000/team/my_app:2"))
+    }
+    @Test fun takenPortsListsEveryOwnerExceptTheModuleBeingEdited() {
+        val kuma = CustomAppsCore.fromJson(def())
+        val taken = CustomAppsCore.takenPorts(
+            builtin = mapOf(3000 to "AdGuard Home"), deploys = mapOf(4000 to "blog"),
+            reserved = setOf(8800), custom = listOf(kuma), exceptId = null)
+        assertEquals("AdGuard Home", taken[3000]); assertEquals("blog", taken[4000])
+        assertEquals("Homedroid", taken[8800]); assertEquals("a built-in module", taken[5432])
+        assertEquals("Uptime Kuma", taken[3001])
+        assertNull(CustomAppsCore.takenPorts(emptyMap(), emptyMap(), emptySet(), listOf(kuma), exceptId = "custom-kuma")[3001])
+    }
+    @Test fun joinCommandRoundTrips() {
+        for (args in listOf(listOf("node", "server.js"), listOf("sh", "-c", "echo \"a b\" 'c'"), listOf("a\\b", ""), emptyList())) {
+            if (args.none { it.isEmpty() }) assertEquals(args, CustomAppsCore.splitCommand(CustomAppsCore.joinCommand(args)))
+        }
+    }
+    @Test fun joinCommandQuotesOnlyWhatNeedsIt() {
+        assertEquals("node server.js", CustomAppsCore.joinCommand(listOf("node", "server.js")))
+        assertEquals("sh -c \"echo \\\"a b\\\"\"", CustomAppsCore.joinCommand(listOf("sh", "-c", "echo \"a b\"")))
+        assertEquals("", CustomAppsCore.joinCommand(emptyList()))
+        val odd = listOf("a\\b", "it's", "tab\there", "", "\\")
+        assertEquals(odd, CustomAppsCore.splitCommand(CustomAppsCore.joinCommand(odd)))
+    }
+    @Test fun takenPortsKeepsTheMostSpecificOwner() {
+        val taken = CustomAppsCore.takenPorts(
+            builtin = mapOf(2283 to "Immich"), deploys = mapOf(9000 to "blog"),
+            reserved = setOf(2283, 5432, 8022), custom = emptyList(), exceptId = null)
+        assertEquals("Immich", taken[2283]); assertEquals("a built-in module", taken[5432])
+        assertEquals("Homedroid", taken[8022]); assertEquals("blog", taken[9000])
+        val other = CustomApp("custom-other", "Other", "a/b:1", null, false, emptyList(), emptyMap(), emptyList(), "")
+        assertFalse("Other" in CustomAppsCore.takenPorts(emptyMap(), emptyMap(), emptySet(), listOf(other), null).values)
+    }
+    @Test fun requestBodiesTreatNullAsEmptyAndSplitTheCommandLine() {
+        val nulls = CustomAppsCore.fromRequest(def("id" to "custom-ignored", "volumes" to JSONObject.NULL,
+            "env" to JSONObject.NULL, "command" to JSONObject.NULL), "custom-kuma")
+        assertEquals("custom-kuma", nulls.id)
+        assertEquals(emptyList<String>(), nulls.volumes); assertEquals(emptyMap<String, String>(), nulls.env)
+        assertEquals(emptyList<String>(), nulls.command)
+        val line = CustomAppsCore.fromRequest(def("command" to JSONObject.NULL, "commandLine" to "node \"my app.js\""), "custom-kuma")
+        assertEquals(listOf("node", "my app.js"), line.command)
+        val both = CustomAppsCore.fromRequest(def("command" to JSONArray(listOf("a")), "commandLine" to "b c"), "custom-kuma")
+        assertEquals(listOf("a"), both.command)
+        val body = def("commandLine" to "x").apply { remove("command") }
+        assertEquals(listOf("x"), CustomAppsCore.fromRequest(body, "custom-kuma").command)
+        assertFalse(body.has("command"))
+        assertEquals("command_bad", code { CustomAppsCore.fromRequest(def("commandLine" to 5).apply { remove("command") }, "custom-kuma") })
+        assertEquals("command_bad", code { CustomAppsCore.fromRequest(def("commandLine" to "a \"b").apply { remove("command") }, "custom-kuma") })
+        assertEquals("volume_bad", code { CustomAppsCore.fromRequest(def("volumes" to "/data"), "custom-kuma") })
+    }
 }

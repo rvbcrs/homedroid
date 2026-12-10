@@ -1,0 +1,195 @@
+package dev.homedroid
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * The dashboard API for container images the user adds as modules, under /api/modules/custom.
+ * Install, update, enable, disable, remove and clear use the ordinary module actions. Errors carry
+ * a `code` the dashboard translates, with English text as the fallback. Only [inspect] and a
+ * changed image do network I/O; nothing here is polled.
+ */
+class CustomModules(
+    private val ctx: Context,
+    private val paths: Paths,
+    private val apps: Apps,
+    private val deploys: Deploys,
+    private val cfg: Config,
+) {
+    private val alpine = Alpine(ctx, paths)
+
+    /** [seg] is what follows "modules/custom". */
+    fun handle(r: Request, seg: List<String>): Response = when {
+        r.method == "POST" && seg == listOf("inspect") -> inspect(r)
+        r.method == "POST" && seg.isEmpty() -> create(r)
+        r.method == "GET" && seg.size == 1 -> get(seg[0])
+        r.method == "POST" && seg.size == 1 -> edit(seg[0], r)
+        r.method == "POST" && seg.size == 2 && seg[1] == "delete" -> delete(seg[0])
+        else -> Response.error(404, "no such endpoint")
+    }
+
+    private fun inspect(r: Request): Response {
+        val image = (r.json().opt("image") as? String).orEmpty().trim()
+        try {
+            CustomAppsCore.checkRef(image)
+        } catch (e: CustomAppsCore.Invalid) {
+            return invalid(e)
+        }
+        val info = try {
+            oci().inspect(image)
+        } catch (e: Oci.InspectError) {
+            return inspectError(e)
+        }
+        return Response.json(JSONObject()
+            .put("image", image)
+            .put("name", CustomAppsCore.suggestName(image))
+            .put("ports", JSONArray(info.ports))
+            .put("port", info.ports.firstOrNull() ?: JSONObject.NULL)
+            .put("volumes", JSONArray(info.volumes))
+            .put("env", JSONObject().also { e -> info.env.forEach { (k, v) -> e.put(k, v) } })
+            .put("size", info.size)
+            .put("warnings", JSONArray(CustomAppsCore.warnings(info.ports, info.volumes, info.entrypoint))))
+    }
+
+    private fun create(r: Request): Response = synchronized(LOCK) {
+        if (Jobs.running) return busy()
+        val body = r.json()
+        val list = apps.custom()
+        if (list.size >= CustomAppsCore.MAX_APPS) {
+            return error(409, "too_many", "You can add up to ${CustomAppsCore.MAX_APPS} custom modules")
+        }
+        val app = try {
+            CustomAppsCore.checkRef(body.opt("image") as? String ?: "")
+            val taken = apps.catalog.mapTo(HashSet()) { it.id } + list.map { it.id }
+            val id = CustomAppsCore.idFor((body.opt("name") as? String).orEmpty().trim(), taken)
+            CustomAppsCore.fromRequest(body, id)
+        } catch (e: CustomAppsCore.Invalid) {
+            return invalid(e)
+        }
+        portRefusal(app, list, exceptId = null, probe = true)?.let { return it }
+        val saved = if (app.size.isNotEmpty()) app else try {
+            app.withSize(oci().inspect(app.image).size)
+        } catch (e: Oci.InspectError) {
+            return inspectError(e)
+        }
+        apps.saveCustom(list + saved)
+        ServerService.install(ctx, appDef(saved))
+        Response.json(JSONObject().put("ok", true).put("id", saved.id))
+    }
+
+    private fun get(id: String): Response {
+        val app = apps.custom().firstOrNull { it.id == id } ?: return notFound(id)
+        return Response.json(CustomAppsCore.toJson(app).put("commandLine", CustomAppsCore.joinCommand(app.command)))
+    }
+
+    /** The size label follows the image: kept, or read again when the image changes. */
+    private fun edit(id: String, r: Request): Response = synchronized(LOCK) {
+        if (Jobs.running) return busy()
+        val body = r.json()
+        val list = apps.custom()
+        val old = list.firstOrNull { it.id == id } ?: return notFound(id)
+        val app = try {
+            CustomAppsCore.fromRequest(body, id)
+        } catch (e: CustomAppsCore.Invalid) {
+            return invalid(e)
+        }
+        val def = appDef(old)
+        // The module's own process may hold the port; an unchanged port was checked when it was set.
+        val running = def.serviceNames.any { name -> ServerService.supervisor?.daemons?.any { it.spec.name == name } == true }
+        val portChanged = app.port?.let(CustomAppsCore::effectivePort) != old.port?.let(CustomAppsCore::effectivePort)
+        portRefusal(app, list, exceptId = id, probe = portChanged && !running)?.let { return it }
+        val imageChanged = app.image != old.image
+        val saved = if (!imageChanged) app.withSize(old.size) else try {
+            app.withSize(oci().inspect(app.image).size)
+        } catch (e: Oci.InspectError) {
+            return inspectError(e)
+        }
+        apps.saveCustom(list.map { if (it.id == id) saved else it })
+        val updating = imageChanged && apps.isInstalled(def)
+        // Reconcile restarts the module only when its Spec changed, and re-syncs domains.
+        if (updating) ServerService.update(ctx, def) else if (!imageChanged) ServerService.reconcile(ctx)
+        Response.json(JSONObject().put("ok", true).put("updating", updating))
+    }
+
+    /** Removes the definition, then its data and image folders; guest files may defy a plain delete. */
+    private fun delete(id: String): Response = synchronized(LOCK) {
+        if (Jobs.running) return busy()
+        val list = apps.custom()
+        val old = list.firstOrNull { it.id == id } ?: return notFound(id)
+        val def = appDef(old)
+        if (apps.isInstalled(def)) return error(409, "installed", "Remove ${old.name} before deleting it")
+        apps.saveCustom(list.filter { it.id != id })
+        cfg.setDisabled(id, false)
+        try {
+            alpine.removeGuestHost(apps.dataDir(def))
+            for (key in def.images.keys) alpine.removeGuestHost(apps.imageDir(def, key))
+        } catch (e: java.io.IOException) {
+            return error(500, "delete_failed", "${old.name} was deleted, but some of its files could not be removed: ${e.message}")
+        }
+        Response.ok()
+    }
+
+    /** A refusal when [app]'s port belongs to something else, or null. [probe] also tries to bind it. */
+    private fun portRefusal(app: CustomApp, list: List<CustomApp>, exceptId: String?, probe: Boolean): Response? {
+        val port = CustomAppsCore.effectivePort(app.port ?: return null)
+        val builtin = apps.catalog.filter { !it.custom && it.port > 0 }.associate { it.port to it.name }
+        val deployPorts = deploys.all().flatMap { d -> listOfNotNull(d.port to d.name, d.balance?.let { it.port to d.name }) }.toMap()
+        val taken = CustomAppsCore.takenPorts(builtin, deployPorts, Deploys.RESERVED_PORTS + cfg.sshPort, list, exceptId)
+        val owner = CustomAppsCore.portConflict(port, taken)
+            ?: "another app on this phone".takeIf { probe && !Dashboard.portFree(port) }
+            ?: return null
+        return error(409, "port_taken", "Port $port is already used by $owner. Many apps can listen on another port when you set an environment variable.")
+    }
+
+    private fun oci() = Oci(Oci.archFor(paths.libDir))
+
+    private fun appDef(app: CustomApp) = Apps.merge(emptyList(), listOf(app)).single()
+
+    private fun CustomApp.withSize(size: String) = CustomApp(id, name, image, port, web, volumes, env, command, size)
+
+    private fun error(status: Int, code: String, message: String) =
+        Response.json(JSONObject().put("error", message).put("code", code), status)
+
+    private fun busy() = error(409, "busy", "Another install is running; try again when it finishes")
+
+    private fun notFound(id: String) = error(404, "not_found", "No custom module $id")
+
+    private fun invalid(e: CustomAppsCore.Invalid) = error(400, e.code, INVALID[e.code] ?: "The module settings are not valid")
+
+    private fun inspectError(e: Oci.InspectError): Response {
+        val status = when (e.code) {
+            "ref_bad" -> 400
+            "network", "try_later" -> 502
+            else -> 422
+        }
+        val message = when (e.code) {
+            "ref_bad" -> INVALID.getValue("ref_bad")
+            "no_arch" -> "This image has no version for this phone's CPU (${Oci.archFor(paths.libDir)})"
+            "not_found" -> "The registry has no such image or version"
+            "auth_required" -> "The registry asks for a login; only public images can be added"
+            "layer_unsupported" -> "The image uses a layer format Homedroid cannot unpack"
+            "try_later" -> "The registry is busy; try again later"
+            else -> "Could not reach the registry; check the connection and try again"
+        }
+        return error(status, e.code, message)
+    }
+
+    private companion object {
+        /** Create, edit and delete read, check and rewrite one file; one at a time. */
+        val LOCK = Any()
+
+        val INVALID = mapOf(
+            "ref_bad" to "That is not an image reference like ghcr.io/org/app:1.2.3",
+            "ref_floating" to "Use a fixed version tag or a digest, not latest or no tag",
+            "id_bad" to "That module id is not valid",
+            "name_bad" to "Enter a name of up to 40 characters",
+            "port_bad" to "Enter a port between 1024 and 65535, or none",
+            "port_low" to "Ports below 1024 are not supported; most apps can listen on another port through an environment variable",
+            "volume_bad" to "Data folders must be absolute paths like /data, each with its own name",
+            "env_bad" to "Environment names use letters, digits and _, and values must be text",
+            "command_bad" to "The start command is not valid; check its quotes",
+            "size_bad" to "The size label is not valid",
+        )
+    }
+}
