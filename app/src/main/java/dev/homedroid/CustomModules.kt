@@ -61,7 +61,8 @@ class CustomModules(
         }
         val app = try {
             CustomAppsCore.checkRef(body.opt("image") as? String ?: "")
-            val taken = apps.catalog.mapTo(HashSet()) { it.id } + list.map { it.id }
+            // An entry the phone cannot read keeps its id: its installed marker and data may still exist.
+            val taken = apps.catalog.mapTo(HashSet()) { it.id } + list.map { it.id } + apps.preservedCustomIds()
             val id = CustomAppsCore.idFor((body.opt("name") as? String).orEmpty().trim(), taken)
             CustomAppsCore.fromRequest(body, id)
         } catch (e: CustomAppsCore.Invalid) {

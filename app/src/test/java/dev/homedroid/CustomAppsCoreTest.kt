@@ -91,6 +91,70 @@ class CustomAppsCoreTest {
         for (broken in listOf("{not json", "{}", "[1,2]", "")) { f.writeText(broken); assertEquals(broken, 0, CustomAppsCore.load(f).size) }
     }
 
+    @Test fun saveKeepsEntriesThatDoNotParseAfterTheValidOnes() {
+        val f = File(tmp.root, CustomAppsCore.FILE)
+        // From a newer Homedroid, a downgrade or a hand edit: load skips them, save must not drop them.
+        val future = def("id" to "custom-future", "name" to "Future", "port" to 70000, "db" to JSONObject(mapOf("kind" to "postgres")))
+        val noId = JSONObject(mapOf("name" to "No id"))
+        f.writeText(JSONArray().put(future).put(def()).put("not an object").put(JSONObject.NULL).put(noId).put(5).toString())
+        assertEquals(listOf("custom-kuma"), CustomAppsCore.load(f).map { it.id })
+        CustomAppsCore.save(f, listOf(CustomAppsCore.fromJson(def("name" to "Kuma"))))
+        val written = JSONArray(f.readText())
+        assertEquals(6, written.length())
+        assertEquals("Kuma", written.getJSONObject(0).getString("name"))
+        val kept = written.getJSONObject(1)
+        assertEquals(future.keys().asSequence().toSet(), kept.keys().asSequence().toSet())
+        assertEquals(70000, kept.getInt("port")); assertEquals("postgres", kept.getJSONObject("db").getString("kind"))
+        assertEquals("not an object", written.get(2)); assertEquals(JSONObject.NULL, written.get(3))
+        assertEquals("No id", written.getJSONObject(4).getString("name")); assertEquals(5, written.get(5))
+        assertEquals(listOf("custom-kuma"), CustomAppsCore.load(f).map { it.id })
+        // A delete writes the rest and still keeps them.
+        CustomAppsCore.save(f, emptyList())
+        assertEquals(5, JSONArray(f.readText()).length())
+        assertFalse(File(tmp.root, CustomAppsCore.FILE + CustomAppsCore.BROKEN_SUFFIX).exists())
+    }
+    @Test fun aWrittenIdReplacesAKeptEntryWithTheSameId() {
+        val f = File(tmp.root, CustomAppsCore.FILE)
+        f.writeText(JSONArray().put(def("port" to 70000)).put(def("id" to "custom-other", "port" to 80000)).toString())
+        assertEquals(0, CustomAppsCore.load(f).size)
+        CustomAppsCore.save(f, listOf(CustomAppsCore.fromJson(def())))
+        val written = JSONArray(f.readText())
+        assertEquals(2, written.length())
+        assertEquals(3001, written.getJSONObject(0).getInt("port"))
+        assertEquals("custom-other", written.getJSONObject(1).getString("id"))
+        assertEquals(listOf("custom-kuma"), CustomAppsCore.load(f).map { it.id })
+    }
+    @Test fun idsOfKeptEntriesAreTakenForNewModules() {
+        val f = File(tmp.root, CustomAppsCore.FILE)
+        assertEquals(emptySet<String>(), CustomAppsCore.preservedIds(f))
+        f.writeText(JSONArray().put(def("id" to "custom-uptimekuma", "port" to 70000)).put(def())
+            .put(def("id" to 7, "port" to 70000)).put("x").toString())
+        // Only entries that do not parse: valid ones are in the loaded list already.
+        val kept = CustomAppsCore.preservedIds(f)
+        assertEquals(setOf("custom-uptimekuma"), kept)
+        assertEquals("custom-uptimekuma2", CustomAppsCore.idFor("Uptime Kuma", kept))
+        f.writeText("{not json")
+        assertEquals(emptySet<String>(), CustomAppsCore.preservedIds(f))
+    }
+    @Test fun aFileThatIsNotAnArrayIsMovedAsideBeforeTheFirstWrite() {
+        val f = File(tmp.root, CustomAppsCore.FILE)
+        val broken = File(tmp.root, CustomAppsCore.FILE + CustomAppsCore.BROKEN_SUFFIX)
+        assertEquals("custom-apps.json.broken", broken.name)
+        broken.writeText("an older broken file")
+        for (text in listOf("{not json", "{}")) {
+            f.writeText(text)
+            val logged = ArrayList<String>()
+            CustomAppsCore.save(f, listOf(CustomAppsCore.fromJson(def())), logged::add)
+            assertEquals(text, broken.readText())
+            assertEquals(listOf("custom-kuma"), CustomAppsCore.load(f).map { it.id })
+            assertEquals(1, logged.size)
+        }
+        // A readable file is rewritten in place; the .broken copy stays as it was.
+        CustomAppsCore.save(f, emptyList())
+        assertEquals("{}", broken.readText())
+        assertEquals("[]", f.readText())
+    }
+
     @Test fun refRefusesOddPathsAndTagPlusDigest() {
         listOf("a/../b:1", "a/./b:1", "a//b:1", "/a:1", "a/b:c/d:1", "a/b/:1",
             "nginx:1@sha256:" + "a".repeat(64)).forEach {

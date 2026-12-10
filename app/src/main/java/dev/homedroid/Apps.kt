@@ -101,7 +101,10 @@ class Apps(ctx: Context, private val paths: Paths) {
 
     fun custom(): List<CustomApp> = CustomCatalog.load(customFile(paths.root), ::logCustom)
 
-    fun saveCustom(list: List<CustomApp>) = CustomCatalog.save(customFile(paths.root), list)
+    fun saveCustom(list: List<CustomApp>) = CustomCatalog.save(customFile(paths.root), list, ::logCustom)
+
+    /** Ids in the custom file that [custom] skips but [saveCustom] keeps; a new module must not take one. */
+    fun preservedCustomIds(): Set<String> = CustomCatalog.preservedIds(customFile(paths.root))
 
     private fun logCustom(message: String) { android.util.Log.w("Homedroid", message) }
 
@@ -279,8 +282,10 @@ object CustomCatalog {
 
     fun load(file: File, log: (String) -> Unit = {}): List<CustomApp> = synchronized(lock) { CustomAppsCore.load(file, log) }
 
-    fun save(file: File, list: List<CustomApp>) = synchronized(lock) {
-        CustomAppsCore.save(file, list)
+    fun save(file: File, list: List<CustomApp>, log: (String) -> Unit = {}) = synchronized(lock) {
+        CustomAppsCore.save(file, list, log)
         generation++
     }
+
+    fun preservedIds(file: File): Set<String> = synchronized(lock) { CustomAppsCore.preservedIds(file) }
 }

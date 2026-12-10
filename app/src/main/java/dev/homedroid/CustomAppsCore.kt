@@ -16,6 +16,8 @@ class CustomApp(
 /** Model, validation and storage of user-defined image modules, kept free of Android so it can be tested. */
 object CustomAppsCore {
     const val FILE = "custom-apps.json"
+    /** Where [save] moves a [FILE] that is not a JSON array before it writes a new one. */
+    const val BROKEN_SUFFIX = ".broken"
     const val ID_PREFIX = "custom-"
     const val FILES_DIR = "files"
     const val MAX_APPS = 32
@@ -178,13 +180,47 @@ object CustomAppsCore {
         return out
     }
 
-    /** Writes beside the target and renames, so a crash never leaves half a file. */
-    fun save(file: File, apps: List<CustomApp>) {
+    /**
+     * Writes [apps], then every entry of the old file that does not parse as a valid [CustomApp]
+     * (hand-edited, or from an older or newer Homedroid), unchanged: [load] skips those, so they are
+     * not in [apps], but they may still own an installed module, data and an image. A kept entry with
+     * the id of one of [apps] is dropped. A file that is not a JSON array is moved to [BROKEN_SUFFIX]
+     * first. Writes beside the target and renames, so a crash never leaves half a file.
+     */
+    fun save(file: File, apps: List<CustomApp>, log: (String) -> Unit = {}) {
         file.absoluteFile.parentFile?.mkdirs()
+        val kept = keptEntries(file) ?: run {
+            val broken = File(file.path + BROKEN_SUFFIX)
+            broken.delete()
+            if (!file.renameTo(broken)) throw IOException("cannot move ${file.name} aside")
+            log("${file.name}: not a JSON array; moved to ${broken.name} and written afresh")
+            emptyList()
+        }
+        val ids = apps.mapTo(HashSet()) { it.id }
+        val out = JSONArray(apps.map { toJson(it) })
+        kept.filter { rawId(it) !in ids }.forEach { out.put(it) }
         val tmp = File(file.path + ".tmp")
-        tmp.writeText(JSONArray(apps.map { toJson(it) }).toString())
+        tmp.writeText(out.toString())
         if (!tmp.renameTo(file)) throw IOException("cannot replace ${file.name}")
     }
+
+    /** Ids of the entries [save] keeps without loading them; a new module must not reuse one. */
+    fun preservedIds(file: File): Set<String> = keptEntries(file).orEmpty().mapNotNullTo(HashSet(), ::rawId)
+
+    /** Entries of [file] that do not parse as a valid [CustomApp], in file order; null when the file is not a JSON array. */
+    private fun keptEntries(file: File): List<Any>? {
+        if (!file.isFile) return emptyList()
+        val array = try {
+            JSONArray(file.readText())
+        } catch (e: Exception) {
+            return null
+        }
+        return (0 until array.length()).map { array.get(it) }.filter { entry ->
+            entry !is JSONObject || try { fromJson(entry); false } catch (e: Exception) { true }
+        }
+    }
+
+    private fun rawId(entry: Any): String? = (entry as? JSONObject)?.opt("id") as? String
 
     /** `/app/data` becomes `app-data`: the folder name under the module's volume directory. */
     fun volumeName(guest: String): String {

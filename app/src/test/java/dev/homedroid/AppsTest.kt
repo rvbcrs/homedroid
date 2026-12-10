@@ -293,6 +293,12 @@ class AppsTest {
         assertEquals("custom-aaaa", CustomCatalog.get(f, builtin, { logs += it }).last().id)
         assertTrue(logs.single().contains("skipped"))
     }
+    @Test fun catalogSaveKeepsEntriesItCannotLoadAndReportsTheirIds() {
+        val f = File(tmp.root, "custom-apps.json").apply { writeText("""[{"id":"custom-old","port":"x"}]""") }
+        CustomCatalog.save(f, listOf(custom("custom-aaaa")))
+        assertEquals(listOf("custom-aaaa"), CustomCatalog.load(f).map { it.id })
+        assertEquals(setOf("custom-old"), CustomCatalog.preservedIds(f))
+    }
     @Test fun aSaveInvalidatesEvenWhenLengthAndMtimeAreUnchanged() {
         val builtin = Apps.parse(catalogFile().readText())
         val f = File(tmp.root, "custom-apps.json")
