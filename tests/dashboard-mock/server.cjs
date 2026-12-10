@@ -20,9 +20,10 @@ const TAB_PATHS = ['overview', 'modules', 'deploys', 'mail', 'files', 'databases
 const isTabPath = pathname => TAB_PATHS.includes(pathname.replace(/\/$/, '').slice(1));
 const fail = (code, message) => { throw Object.assign(new Error(message), {code}); };
 // Ports a custom module may not use, as the phone lists them: CustomAppsCore.BUILTIN_INTERNAL_PORTS
-// (owner 'builtin') and the Homedroid ports CustomModules.kt passes (owner 'homedroid').
-const CUSTOM_BUILTIN_PORTS = [3306, 5095, 5432, 6379, 6380];
-const CUSTOM_HOMEDROID_PORTS = [2019, 2283, 5432, 6379, 8022, 8080, 8081, 8090, 8091, 8096, 8123, 8800, 8801];
+// (owner 'builtin') and the Homedroid ports CustomModules.kt passes, Deploys.RESERVED_PORTS plus
+// CustomModules.OWN_PORTS (owner 'homedroid').
+const CUSTOM_BUILTIN_PORTS = [1053, 3306, 5010, 5095, 5432, 6379, 6380, 8443, 8853, 22000];
+const CUSTOM_HOMEDROID_PORTS = [2019, 2283, 5432, 6379, 8022, 8080, 8081, 8090, 8091, 8096, 8123, 8800, 8801, 8191, 8282, 8283, 8284, 1055];
 const need = (value, message = 'Not found') => value || fail(404, message);
 const ok = {ok: true};
 function send(res, data, code = 200, headers = {}) {

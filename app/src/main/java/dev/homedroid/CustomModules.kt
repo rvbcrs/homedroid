@@ -144,7 +144,7 @@ class CustomModules(
         val port = CustomAppsCore.effectivePort(app.port ?: return null)
         val builtin = apps.catalog.filter { !it.custom && it.port > 0 }.associate { it.port to it.name }
         val deployPorts = deploys.all().flatMap { d -> listOfNotNull(d.port to d.name, d.balance?.let { it.port to d.name }) }.toMap()
-        val taken = CustomAppsCore.takenPorts(builtin, deployPorts, Deploys.RESERVED_PORTS + cfg.sshPort, list, exceptId)
+        val taken = CustomAppsCore.takenPorts(builtin, deployPorts, Deploys.RESERVED_PORTS + OWN_PORTS + cfg.sshPort, list, exceptId)
         val owner = CustomAppsCore.portConflict(port, taken)
             ?: CustomAppsCore.OWNER_PHONE.takeIf { probe && !Dashboard.portFree(port) }
             ?: return null
@@ -184,6 +184,12 @@ class CustomModules(
     private companion object {
         /** Create, edit and delete read, check and rewrite one file; one at a time. */
         val LOCK = Any()
+
+        /**
+         * Homedroid's own ports besides [Deploys.RESERVED_PORTS]: the Cloudflare solver, the Wi-Fi
+         * repeater's HTTP, proxy auto-configuration and SOCKS5 proxies, and Tailscale's local proxy.
+         */
+        val OWN_PORTS = setOf(SolverCore.PORT, RepeaterCore.HTTP_PORT, RepeaterCore.PAC_PORT, RepeaterCore.SOCKS_PORT, Tailscale.PROXY_PORT)
 
         val INVALID = mapOf(
             "ref_bad" to "That is not an image reference like ghcr.io/org/app:1.2.3",

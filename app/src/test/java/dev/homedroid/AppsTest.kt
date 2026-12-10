@@ -247,6 +247,15 @@ class AppsTest {
         for (p in CustomAppsCore.BUILTIN_INTERNAL_PORTS - 5432) assertTrue("$p", Regex("\\b$p\\b").containsMatchIn(text))
         assertTrue(Apps.parse(text).single { it.id == "immich" }.services.any { it.name == "postgres" })
         assertTrue(5432 in CustomAppsCore.BUILTIN_INTERNAL_PORTS)
+        // Each internal port is listed, and still used by the module that has it.
+        val entries = org.json.JSONArray(text).let { a -> (0 until a.length()).associate { a.getJSONObject(it).getString("id") to a.getJSONObject(it).toString() } }
+        val owners = mapOf("adguard" to listOf(1053, 8443, 8853), "fireshare" to listOf(5010), "immich" to listOf(6379),
+            "romm" to listOf(3306, 5095, 6380), "syncthing" to listOf(22000))
+        for ((id, ports) in owners) for (p in ports) {
+            assertTrue("$id $p", p in CustomAppsCore.BUILTIN_INTERNAL_PORTS)
+            assertTrue("$id $p", Regex("\\b$p\\b").containsMatchIn(entries.getValue(id)))
+        }
+        assertEquals(owners.values.flatten().toSet() + 5432, CustomAppsCore.BUILTIN_INTERNAL_PORTS)
     }
     @Test fun brokenCustomFileLeavesBuiltInsIntact() {
         val builtin = Apps.parse(catalogFile().readText())

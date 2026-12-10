@@ -21,8 +21,13 @@ object CustomAppsCore {
     const val ID_PREFIX = "custom-"
     const val FILES_DIR = "files"
     const val MAX_APPS = 32
-    /** Internal ports hardcoded in built-in run scripts (immich, romm). */
-    val BUILTIN_INTERNAL_PORTS = setOf(3306, 5095, 5432, 6379, 6380)
+    /**
+     * Ports built-in modules use besides their web UI port, hardcoded in their scripts: AdGuard
+     * Home's DNS (1053, and 8443/8853 once encrypted DNS is set up), Fireshare's server (5010),
+     * Immich's database and cache (5432, 6379), Romm's database, server and cache (3306, 5095,
+     * 6380) and Syncthing's sync port (22000).
+     */
+    val BUILTIN_INTERNAL_PORTS = setOf(1053, 3306, 5010, 5095, 5432, 6379, 6380, 8443, 8853, 22000)
 
     private const val MAX_REF = 255
     private const val MAX_NAME = 40

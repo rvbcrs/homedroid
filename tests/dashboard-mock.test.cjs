@@ -797,7 +797,8 @@ test('custom image modules: inspect, add, edit, delete', async t => {
   assert.equal(taken.status, 409); assert.equal(taken.data.code, 'port_taken');
   // As CustomModules.kt: the port and its owner, a name or a code the page translates.
   assert.equal(taken.data.port, 8096); assert.equal(taken.data.owner, 'Jellyfin');
-  for (const [port, owner] of [[3100, 'status-page'], [5432, 'builtin'], [6380, 'builtin'], [8800, 'homedroid'], [8022, 'homedroid']]) {
+  for (const [port, owner] of [[3100, 'status-page'], [5432, 'builtin'], [6380, 'builtin'], [1053, 'builtin'], [22000, 'builtin'],
+    [5010, 'builtin'], [8800, 'homedroid'], [8022, 'homedroid'], [8191, 'homedroid'], [8282, 'homedroid'], [8284, 'homedroid']]) {
     const r = (await f.request('modules/custom', 'POST', {name: 'X', image: 'a/b:1', port})).data;
     assert.deepEqual([r.code, r.port, r.owner], ['port_taken', port, owner], String(port));
   }

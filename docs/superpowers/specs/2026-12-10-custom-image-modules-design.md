@@ -83,7 +83,8 @@ Found in the code as it is today:
 - Module data under `files/appdata/<id>/` is not covered by any root of the file browser or the
   database browser (`FileBrowser.kt:62-78`, `Databases.kt:51-55`).
 - Built-in modules declare only their UI port. Their internal ports are hardcoded in run scripts
-  in `apps.json` (immich: 5432, 6379; romm: 3306, 6380, 5095).
+  in `apps.json` (adguard: 1053, 8443, 8853; fireshare: 5010; immich: 5432, 6379; romm: 3306,
+  6380, 5095; syncthing: 22000).
   The manifest holds each layer's compressed size and, for multi-arch images, the platform list.
 - The `oci` update driver works offline: it compares the ref stored at pull time
   (`.homedroid-image-meta.json`) with the ref in the module definition. `installApp` skips a
