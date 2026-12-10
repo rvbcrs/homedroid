@@ -3462,7 +3462,7 @@ const customModuleCopy = {
     errNoArch: 'This image has no version for the CPU of this phone.',
     errNotFound: 'The registry has no such image or version.',
     errGone: 'This custom module is no longer on the phone.',
-    errAuth: 'The registry asks for a login. Only public images can be added.',
+    errAuth: 'The registry did not find this image, or it needs a login. Check the name; only public images can be added.',
     errLayer: 'The image uses a layer format Homedroid cannot unpack.',
     errNetwork: 'Could not reach the registry. Check the connection and try again.',
     errTryLater: 'The registry is busy. Try again later.',
@@ -3509,7 +3509,7 @@ const customModuleCopy = {
     errNoArch: 'Esta imagem não tem versão para a CPU deste celular.',
     errNotFound: 'O registro não tem essa imagem ou versão.',
     errGone: 'Este módulo personalizado não está mais no celular.',
-    errAuth: 'O registro pede login. Só é possível adicionar imagens públicas.',
+    errAuth: 'O registro não encontrou esta imagem, ou ela exige login. Confira o nome; só é possível adicionar imagens públicas.',
     errLayer: 'A imagem usa um formato de camada que o Homedroid não consegue descompactar.',
     errNetwork: 'Não foi possível acessar o registro. Verifique a conexão e tente de novo.',
     errTryLater: 'O registro está ocupado. Tente mais tarde.',
@@ -3556,7 +3556,7 @@ const customModuleCopy = {
     errNoArch: 'لا تتوفر لهذه الصورة نسخة لمعالج هذا الهاتف.',
     errNotFound: 'لا يحتوي السجل على هذه الصورة أو هذا الإصدار.',
     errGone: 'لم تعد هذه الوحدة المخصّصة موجودة على الهاتف.',
-    errAuth: 'يطلب السجل تسجيل الدخول. لا يمكن إضافة إلا الصور العامة.',
+    errAuth: 'لم يعثر السجل على هذه الصورة، أو أنها تتطلب تسجيل الدخول. تحقّق من الاسم؛ لا يمكن إضافة إلا الصور العامة.',
     errLayer: 'تستخدم الصورة تنسيق طبقات لا يستطيع Homedroid فكّه.',
     errNetwork: 'تعذّر الوصول إلى السجل. تحقّق من الاتصال وحاول مرة أخرى.',
     errTryLater: 'السجل مشغول. حاول لاحقًا.',
@@ -3699,7 +3699,8 @@ async function customModuleDialog(id) {
         finish(customFill(copy.adding, {name: body.name}));
       }
     };
-    $('input:not([type=hidden])', form)?.focus();
+    // On a phone, focusing would pop the keyboard over the form (as formDialog does).
+    if (!narrowScreen.matches) $('input:not([type=hidden])', form)?.focus();
   };
   const step1 = () => {
     paint(copy.addTitle, `<label class="field">${esc(copy.image)}<input name="image" required maxlength="255" class="mono" dir="ltr" placeholder="ghcr.io/org/app:1.2.3" spellcheck="false" autocomplete="off" autocapitalize="off">

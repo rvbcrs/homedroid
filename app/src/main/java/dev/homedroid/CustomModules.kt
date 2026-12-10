@@ -173,7 +173,7 @@ class CustomModules(
             "ref_bad" -> INVALID.getValue("ref_bad")
             "no_arch" -> "This image has no version for this phone's CPU (${Oci.archFor(paths.libDir)})"
             "not_found" -> "The registry has no such image or version"
-            "auth_required" -> "The registry asks for a login; only public images can be added"
+            "auth_required" -> "The registry did not find this image, or it asks for a login; only public images can be added"
             "layer_unsupported" -> "The image uses a layer format Homedroid cannot unpack"
             "try_later" -> "The registry is busy; try again later"
             else -> "Could not reach the registry; check the connection and try again"

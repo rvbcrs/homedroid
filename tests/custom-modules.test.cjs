@@ -45,10 +45,12 @@ function load(overrides = {}) {
   };
   const dialog = {open: false, returnValue: '', onclose: null, showModal() { dialog.open = true; },
     close(rv) { dialog.open = false; if (rv !== undefined) dialog.returnValue = rv; dialog.onclose?.(); }};
-  const errorBox = stub(), primary = stub();
-  const bySelector = {'#modal': dialog, '#modalForm': form, '[data-custom-error]': errorBox, '[data-custom-primary]': primary};
+  const errorBox = stub(), primary = stub(), focused = {count: 0};
+  const firstInput = stub({focus() { focused.count++; }});
+  const bySelector = {'#modal': dialog, '#modalForm': form, '[data-custom-error]': errorBox, '[data-custom-primary]': primary,
+    'input:not([type=hidden])': firstInput};
   const ctx = vm.createContext({
-    navigator: {language: overrides.language || 'en'},
+    navigator: {language: overrides.language || 'en'}, narrowScreen: {matches: !!overrides.narrow},
     document: {createElement: () => stub(), body: {append() {}}},
     GUIDES: {}, setHTML() {}, renderJob() {}, tailscaleInfo: () => '', node: null,
     $: sel => bySelector[sel] ?? stub(),
@@ -68,7 +70,7 @@ function load(overrides = {}) {
   vm.runInContext(`${script}\nmodules = {job: {running: ${!!overrides.busy}}};\nthis.__M = {customModuleCopy, CUSTOM_ERRORS, CUSTOM_WARNINGS,
     customErrorText, customFormHtml, customFormValues, customModuleDialog, customModuleDelete, modCard, renderModAppsActsMarkup};`, ctx);
   if (overrides.answer !== undefined) ctx.ask = async opts => { asked.push(opts); return overrides.answer; };
-  return {...ctx.__M, calls, toasts, refreshes, asked, form, elements, rows, dialog, errorBox, primary};
+  return {...ctx.__M, calls, toasts, refreshes, asked, form, elements, rows, dialog, errorBox, primary, focused};
 }
 const submit = form => form.onsubmit({preventDefault() {}, submitter: {value: 'ok'}});
 const refusal = (code, message, status = 422, extra = {}) => Object.assign(new Error(message), {code, status, data: {error: message, code, ...extra}});
@@ -144,6 +146,26 @@ test('Add and install shows the port and its owner, escaped, under the form', as
   assert.ok(t.dialog.open);
   assert.ok(t.errorBox.innerHTML.includes('3001') && t.errorBox.innerHTML.includes('&lt;b&gt;Blog&lt;/b&gt;'), t.errorBox.innerHTML);
   assert.doesNotMatch(t.errorBox.innerHTML, /<b>/);
+});
+test('the login refusal also says the image may not exist: Docker Hub answers a typo with a login request', () => {
+  const {customModuleCopy} = load();
+  assert.match(customModuleCopy.en.errAuth, /did not find this image/);
+  assert.match(customModuleCopy.en.errAuth, /login/);
+  assert.match(customModuleCopy['pt-BR'].errAuth, /não encontrou esta imagem/);
+  assert.match(customModuleCopy.ar.errAuth, /لم يعثر السجل على هذه الصورة/);
+});
+test('the form focuses its first field only on a wide screen, so a phone does not pop its keyboard', async () => {
+  for (const [narrow, expected] of [[false, 1], [true, 0]]) {
+    const add = load({narrow, api: () => KUMA});
+    await add.customModuleDialog();
+    add.elements.image.value = KUMA.image;
+    await submit(add.form);
+    assert.match(add.form.innerHTML, /name="modName"/);
+    assert.equal(add.focused.count, expected, `add, narrow: ${narrow}`);
+    const edit = load({narrow, api: () => STORED});
+    await edit.customModuleDialog('custom-kuma');
+    assert.equal(edit.focused.count, expected, `edit, narrow: ${narrow}`);
+  }
 });
 test('the low-port copy says it is not supported yet and points to an environment variable', () => {
   const {customModuleCopy} = load();

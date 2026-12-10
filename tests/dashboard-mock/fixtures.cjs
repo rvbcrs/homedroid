@@ -274,7 +274,7 @@ const CUSTOM_IMAGES = {
   'nginx:1.27': {ports: [80], volumes: [], env: {}, size: '≈ 70 MB', entrypoint: ['/docker-entrypoint.sh']},
 };
 const CUSTOM_REFUSALS = {
-  'example/private:1': [422, 'auth_required', 'The registry asks for a login; only public images can be added'],
+  'example/private:1': [422, 'auth_required', 'The registry did not find this image, or it asks for a login; only public images can be added'],
   'example/s390x-only:1': [422, 'no_arch', "This image has no version for this phone's CPU (arm64)"],
 };
 /** CustomAppsCore.checkRef, simplified: a reference that is a plain name needs a fixed tag or a digest. */

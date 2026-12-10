@@ -50,8 +50,10 @@ A custom module gets one port.
   you get a notice and the port is refused. Many images let you choose the port with an
   environment variable. Set it, then enter the new port (8080, for example).
 - Two modules cannot share a port. If another module, a deployment, Homedroid itself or
-  another app on the phone already uses the port, Homedroid says what uses it and refuses the
-  change. Pick another port and set the matching environment variable.
+  another app on the phone already uses the port, Homedroid refuses the change and names what
+  uses it: the module or deployment by its name, "a built-in module" for a port a catalog
+  module uses inside, "Homedroid", or "another app on this phone". Pick another port and set
+  the matching environment variable.
 
 ## Where the data lives
 
@@ -84,8 +86,10 @@ Select **Edit** and change the tag, for example from `1.23.16` to `1.23.17`. The
 changes to **Save and update**. It downloads the new image and restarts only this module.
 The card goes back to **Up to date** when it is done.
 
-If you change anything else (port, name, folders, variables, start command), **Save**
-restarts only this module. Other modules keep running.
+If you change the folders, variables or start command, **Save** restarts only this module.
+Other modules keep running. A new name or port alone does not restart it: the card and the
+domains that point at the module follow the new values. The app must listen on the new port,
+so change the variable that sets its port in the same edit.
 
 Homedroid does not look for newer tags on its own. You decide when to move to a new version.
 
@@ -129,4 +133,5 @@ images from authors you trust, and pin a version you have looked at.
 - A custom module stays on the phone where you added it. It cannot be moved to another phone
   in a cluster or exported, and the dashboard hides those actions.
 - No private registries. Only public images work; a registry that asks for a login is refused.
+  Docker Hub answers a misspelled image name the same way, so check the name first.
 - No ports below 1024.
