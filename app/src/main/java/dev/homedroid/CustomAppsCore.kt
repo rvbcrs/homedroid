@@ -329,6 +329,47 @@ object CustomAppsCore {
         return out
     }
 
+    /** What follows a saved edit: the update job, a reconcile, or nothing. */
+    enum class EditAction { UPDATE, RECONCILE, NONE }
+
+    /**
+     * What saving an edit must do. [checkPort]: check the port against the taken list (a module
+     * without a port has none to check). [probe]: also try to bind it. [inspect]: read the new image
+     * again, for its size. [action]: after the save.
+     */
+    data class EditPlan(val checkPort: Boolean, val probe: Boolean, val inspect: Boolean, val action: EditAction)
+
+    /**
+     * The plan for saving [new] over [old]. Only a changed port is probed, and only while the
+     * module is not running: its own process may hold the port, and an unchanged port was checked
+     * when it was set. A changed image is read again; an installed module with a changed image is
+     * updated. With the same image, reconcile restarts the module only when its Spec changed, and
+     * re-syncs domains. A changed image on a module that is not installed needs neither: the next
+     * install pulls it.
+     */
+    fun editPlan(old: CustomApp, new: CustomApp, installed: Boolean, running: Boolean): EditPlan {
+        val checkPort = new.port != null
+        val portChanged = new.port?.let(::effectivePort) != old.port?.let(::effectivePort)
+        val imageChanged = new.image != old.image
+        val action = when {
+            !imageChanged -> EditAction.RECONCILE
+            installed -> EditAction.UPDATE
+            else -> EditAction.NONE
+        }
+        return EditPlan(checkPort, checkPort && portChanged && !running, imageChanged, action)
+    }
+
+    /**
+     * The HTTP status for an [Oci.InspectError] code: 400 for a reference that is not valid, 502
+     * when the registry could not be reached or is busy, and 422 for an image that cannot be used
+     * (no_arch, not_found, auth_required, layer_unsupported) or a code this table does not know.
+     */
+    fun inspectStatus(code: String): Int = when (code) {
+        "ref_bad", "ref_floating" -> 400
+        "network", "try_later" -> 502
+        else -> 422
+    }
+
     /** Warning codes for the form, from what the image declares. */
     fun warnings(ports: List<Int>, volumes: List<String>, entrypoint: List<String>): List<String> = buildList {
         if (ports.isEmpty()) add("no_port")

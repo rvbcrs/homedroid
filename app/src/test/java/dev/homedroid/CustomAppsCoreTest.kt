@@ -282,6 +282,46 @@ class CustomAppsCoreTest {
         assertEquals("command_bad", code { CustomAppsCore.fromRequest(def("commandLine" to "a \"b").apply { remove("command") }, "custom-kuma") })
         assertEquals("volume_bad", code { CustomAppsCore.fromRequest(def("volumes" to "/data"), "custom-kuma") })
     }
+    private fun kuma(image: String = "louislam/uptime-kuma:1.23.16", port: Int? = 3001, name: String = "Uptime Kuma") =
+        CustomApp("custom-kuma", name, image, port, port != null, listOf("/app/data"), emptyMap(), emptyList(), "≈ 180 MB")
+
+    @Test fun anEditProbesOnlyANewPortTheModuleIsNotRunningOn() {
+        fun plan(old: CustomApp, new: CustomApp, running: Boolean) = CustomAppsCore.editPlan(old, new, installed = true, running = running)
+        val old = kuma()
+        // An unchanged port is checked against the list but never probed: the module's own process may hold it.
+        for (running in listOf(true, false)) {
+            val same = plan(old, kuma(name = "Kuma"), running)
+            assertTrue(same.checkPort); assertFalse(same.probe)
+        }
+        // A new port is also probed, unless the module is running.
+        assertTrue(plan(old, kuma(port = 3002), running = false).let { it.checkPort && it.probe })
+        assertFalse(plan(old, kuma(port = 3002), running = true).probe)
+        assertTrue(plan(kuma(port = null), kuma(), running = false).probe)
+        // Without a port there is nothing to check or probe.
+        for (running in listOf(true, false)) {
+            val none = plan(old, kuma(port = null), running)
+            assertFalse(none.checkPort); assertFalse(none.probe)
+        }
+    }
+    @Test fun anEditUpdatesAnInstalledModuleWhoseImageChangedAndReconcilesOtherwise() {
+        val old = kuma(); val newer = kuma(image = "louislam/uptime-kuma:1.23.17")
+        assertEquals(CustomAppsCore.EditPlan(checkPort = true, probe = false, inspect = true, action = CustomAppsCore.EditAction.UPDATE),
+            CustomAppsCore.editPlan(old, newer, installed = true, running = true))
+        // Not installed: the new image is read for its size, and the next install pulls it.
+        assertEquals(CustomAppsCore.EditPlan(checkPort = true, probe = false, inspect = true, action = CustomAppsCore.EditAction.NONE),
+            CustomAppsCore.editPlan(old, newer, installed = false, running = false))
+        // The same image: reconcile restarts the module only when its Spec changed, and re-syncs domains.
+        for (installed in listOf(true, false)) {
+            assertEquals(CustomAppsCore.EditPlan(checkPort = true, probe = false, inspect = false, action = CustomAppsCore.EditAction.RECONCILE),
+                CustomAppsCore.editPlan(old, kuma(name = "Kuma"), installed = installed, running = false))
+        }
+    }
+    @Test fun inspectErrorsMapToHttpStatuses() {
+        for (code in listOf("ref_bad", "ref_floating")) assertEquals(code, 400, CustomAppsCore.inspectStatus(code))
+        for (code in listOf("no_arch", "not_found", "auth_required", "layer_unsupported")) assertEquals(code, 422, CustomAppsCore.inspectStatus(code))
+        for (code in listOf("network", "try_later")) assertEquals(code, 502, CustomAppsCore.inspectStatus(code))
+        assertEquals(422, CustomAppsCore.inspectStatus("something_new"))
+    }
     @Test fun fileRootIdFitsTheMcpPattern() {
         assertEquals("customkuma", CustomAppsCore.fileRootId("custom-kuma"))
         val longest = CustomAppsCore.fileRootId("custom-" + "a".repeat(32))

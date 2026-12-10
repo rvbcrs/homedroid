@@ -96,21 +96,21 @@ class CustomModules(
             return invalid(e)
         }
         val def = appDef(old)
-        // The module's own process may hold the port; an unchanged port was checked when it was set.
         val running = def.serviceNames.any { name -> ServerService.supervisor?.daemons?.any { it.spec.name == name } == true }
-        val portChanged = app.port?.let(CustomAppsCore::effectivePort) != old.port?.let(CustomAppsCore::effectivePort)
-        portRefusal(app, list, exceptId = id, probe = portChanged && !running)?.let { return it }
-        val imageChanged = app.image != old.image
-        val saved = if (!imageChanged) app.withSize(old.size) else try {
+        val plan = CustomAppsCore.editPlan(old, app, apps.isInstalled(def), running)
+        if (plan.checkPort) portRefusal(app, list, exceptId = id, probe = plan.probe)?.let { return it }
+        val saved = if (!plan.inspect) app.withSize(old.size) else try {
             app.withSize(oci().inspect(app.image).size)
         } catch (e: Oci.InspectError) {
             return inspectError(e)
         }
         apps.saveCustom(list.map { if (it.id == id) saved else it })
-        val updating = imageChanged && apps.isInstalled(def)
-        // Reconcile restarts the module only when its Spec changed, and re-syncs domains.
-        if (updating) ServerService.update(ctx, def) else if (!imageChanged) ServerService.reconcile(ctx)
-        Response.json(JSONObject().put("ok", true).put("updating", updating))
+        when (plan.action) {
+            CustomAppsCore.EditAction.UPDATE -> ServerService.update(ctx, def)
+            CustomAppsCore.EditAction.RECONCILE -> ServerService.reconcile(ctx)
+            CustomAppsCore.EditAction.NONE -> Unit
+        }
+        Response.json(JSONObject().put("ok", true).put("updating", plan.action == CustomAppsCore.EditAction.UPDATE))
     }
 
     /** Removes the definition, then its data and image folders; guest files may defy a plain delete. */
@@ -168,11 +168,7 @@ class CustomModules(
     private fun invalid(e: CustomAppsCore.Invalid) = error(400, e.code, INVALID[e.code] ?: "The module settings are not valid")
 
     private fun inspectError(e: Oci.InspectError): Response {
-        val status = when (e.code) {
-            "ref_bad" -> 400
-            "network", "try_later" -> 502
-            else -> 422
-        }
+        val status = CustomAppsCore.inspectStatus(e.code)
         val message = when (e.code) {
             "ref_bad" -> INVALID.getValue("ref_bad")
             "no_arch" -> "This image has no version for this phone's CPU (${Oci.archFor(paths.libDir)})"
