@@ -641,6 +641,9 @@ class ServerService : Service() {
                 Oci(arch, zstd = { input -> alpineZstdStream(alpine, input) }).pull(ref, dir, Jobs::line)
             }
             alpine.prepareRootfs(dir)
+            if (!Oci.hasEnv(dir)) {
+                throw IOException("$ref has no /usr/bin/env (a scratch or distroless image); Homedroid can't start it yet")
+            }
         }
         val rc = alpine.run(app.install, Jobs::line)
         if (rc == 0) apps.markInstalled(app, true)

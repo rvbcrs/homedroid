@@ -1,11 +1,15 @@
 package dev.homedroid
 
+import org.json.JSONException
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
@@ -29,6 +33,19 @@ class ImageConfig(
     }
 }
 
+/** What the dashboard shows about an image before it is downloaded. */
+class ImageInfo(
+    val ports: List<Int>,
+    val volumes: List<String>,
+    val env: Map<String, String>,
+    val entrypoint: List<String>,
+    val cmd: List<String>,
+    val bytes: Long,
+) {
+    /** Compressed download size, like "≈ 180 MB". */
+    val size: String get() = "≈ ${maxOf(1L, bytes shr 20)} MB"
+}
+
 /**
  * Pulls container images (Docker Hub, ghcr.io, any registry with anonymous pulls) into a
  * directory, without a container runtime: layers are streamed through gunzip (or [zstd]) into
@@ -45,13 +62,7 @@ class Oci(
         var manifest = fetchJson(image, "manifests/${image.reference}", MANIFEST_TYPES)
         var resolvedDigest: String? = null
         if (manifest.has("manifests")) {
-            val list = manifest.getJSONArray("manifests")
-            val match = (0 until list.length()).map(list::getJSONObject).firstOrNull { m ->
-                val p = m.optJSONObject("platform") ?: return@firstOrNull false
-                p.optString("os") == "linux" && p.optString("architecture") == arch &&
-                    (arch != "arm" || p.optString("variant", "v7") == "v7")
-            } ?: throw IOException("$ref has no linux/$arch image")
-            resolvedDigest = match.getString("digest")
+            resolvedDigest = pickManifest(manifest, arch) ?: throw IOException("$ref has no linux/$arch image")
             manifest = fetchJson(image, "manifests/$resolvedDigest", MANIFEST_TYPES)
         }
         val configDigest = manifest.getJSONObject("config").getString("digest")
@@ -77,6 +88,49 @@ class Oci(
         dest.deleteRecursivelyNoFollow()
         if (!partial.renameTo(dest)) throw IOException("could not move image into place")
         log("  done")
+    }
+
+    /** Why [inspect] gave up; [code] is stable for the dashboard, the message is for logs. */
+    class InspectError(val code: String, message: String) : IOException(message)
+
+    /** Time left for one [inspect] call. */
+    private class Bound(private val deadlineAt: Long) {
+        /** Timeout for the next request; throws once the deadline has passed. */
+        fun timeout(): Int {
+            val left = deadlineAt - System.currentTimeMillis()
+            if (left <= 0) throw InspectError("network", "timed out")
+            return minOf(REQUEST_TIMEOUT_MS, left).toInt()
+        }
+    }
+
+    /**
+     * Reads [ref]'s manifest and config only (no layers), within [deadlineMs]. Meant for a
+     * request thread: short timeouts, no waiting on rate limits.
+     */
+    fun inspect(ref: String, deadlineMs: Long = 20_000): ImageInfo {
+        val bound = Bound(System.currentTimeMillis() + deadlineMs)
+        val image = parse(ref)
+        try {
+            var manifest = fetchJson(image, "manifests/${image.reference}", MANIFEST_TYPES, bound)
+            if (manifest.has("manifests")) {
+                val digest = pickManifest(manifest, arch) ?: throw InspectError("no_arch", "$ref has no linux/$arch image")
+                manifest = fetchJson(image, "manifests/$digest", MANIFEST_TYPES, bound)
+            }
+            val layers = manifest.optJSONArray("layers")
+            for (i in 0 until (layers?.length() ?: 0)) {
+                val type = layers!!.getJSONObject(i).optString("mediaType")
+                if (!supportsLayer(type)) throw InspectError("layer_unsupported", "unsupported layer type $type")
+            }
+            val configDigest = manifest.getJSONObject("config").getString("digest")
+            val config = fetchJson(image, "blobs/$configDigest", "*/*", bound)
+            return imageInfo(manifest, config.optJSONObject("config") ?: JSONObject())
+        } catch (e: InspectError) {
+            throw e
+        } catch (e: IOException) {
+            throw InspectError("network", e.message ?: "network error")
+        } catch (e: JSONException) {
+            throw InspectError("network", "unexpected registry response")
+        }
     }
 
     private class ImageRef(val registry: String, val repo: String, val reference: String) {
@@ -108,23 +162,55 @@ class Oci(
         return ImageRef(registry, repo, reference)
     }
 
-    private fun fetchJson(image: ImageRef, path: String, accept: String) =
-        open(image, path, accept).use { JSONObject(it.readBytes().toString(Charsets.UTF_8)) }
+    private fun fetchJson(image: ImageRef, path: String, accept: String, bound: Bound? = null) =
+        open(image, path, accept, bound).use { JSONObject(readBody(it, bound).toString(Charsets.UTF_8)) }
+
+    /** Reads a small response; with a [bound] it also stops at the deadline and at [MAX_BODY] bytes. */
+    private fun readBody(input: InputStream, bound: Bound?): ByteArray {
+        if (bound == null) return input.readBytes()
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        while (true) {
+            bound.timeout()
+            val n = input.read(buf)
+            if (n < 0) return out.toByteArray()
+            out.write(buf, 0, n)
+            if (out.size() > MAX_BODY) throw InspectError("network", "response too large")
+        }
+    }
+
+    /** The [InspectError] for a bounded request's HTTP [code], or null to carry on. */
+    private fun boundedError(code: Int, image: ImageRef, withAuth: Boolean): InspectError? = when (code) {
+        200, 301, 302, 303, 307, 308 -> null
+        401 -> if (image.token != null || !withAuth) InspectError("auth_required", "${image.repo}: not authorized") else null
+        403 -> InspectError("auth_required", "${image.repo}: not authorized")
+        404 -> InspectError("not_found", "${image.repo}: not found")
+        429, in 500..599 -> InspectError("try_later", "${image.repo}: HTTP $code, try again later")
+        else -> InspectError("network", "${image.repo}: HTTP $code")
+    }
 
     /** GET from the registry, handling anonymous token auth and blob redirects. */
-    private fun open(image: ImageRef, path: String, accept: String): InputStream {
+    private fun open(image: ImageRef, path: String, accept: String, bound: Bound? = null): InputStream {
         var url = URL("https://${image.registry}/v2/${image.repo}/$path")
         var withAuth = true
         var retries = 0
         repeat(12) {
             val c = (url.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
-                connectTimeout = 20_000
-                readTimeout = 120_000
+                if (bound == null) {
+                    connectTimeout = 20_000
+                    readTimeout = 120_000
+                } else {
+                    val t = bound.timeout()
+                    connectTimeout = t
+                    readTimeout = t
+                }
                 setRequestProperty("Accept", accept)
                 if (withAuth) image.token?.let { setRequestProperty("Authorization", "Bearer $it") }
             }
-            when (val code = c.responseCode) {
+            val status = c.responseCode
+            if (bound != null) boundedError(status, image, withAuth)?.let { c.disconnect(); throw it }
+            when (val code = status) {
                 200 -> return c.inputStream
                 301, 302, 303, 307, 308 -> {
                     // Blob storage URLs are pre-signed; the registry token must not follow.
@@ -134,7 +220,7 @@ class Oci(
                 }
                 401 -> {
                     if (image.token != null || !withAuth) throw IOException("${image.repo}: not authorized")
-                    image.token = token(c.getHeaderField("WWW-Authenticate") ?: throw IOException("no auth challenge"), image)
+                    image.token = token(c.getHeaderField("WWW-Authenticate") ?: throw IOException("no auth challenge"), image, bound)
                     c.disconnect()
                 }
                 429, 500, 502, 503, 504 -> {
@@ -150,14 +236,26 @@ class Oci(
         throw IOException("too many redirects or retries for ${image.repo}")
     }
 
-    private fun token(challenge: String, image: ImageRef): String {
+    private fun token(challenge: String, image: ImageRef, bound: Bound? = null): String {
         val params = Regex("""(\w+)="([^"]*)"""").findAll(challenge).associate { it.groupValues[1] to it.groupValues[2] }
         val realm = params["realm"] ?: throw IOException("bad auth challenge")
         val service = params["service"]?.let { "&service=$it" }.orEmpty()
         val scope = params["scope"] ?: "repository:${image.repo}:pull"
         val c = URL("$realm?scope=$scope$service").openConnection() as HttpURLConnection
-        if (c.responseCode != 200) throw IOException("token request failed: HTTP ${c.responseCode}")
-        val o = JSONObject(c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) })
+        if (bound != null) {
+            val t = bound.timeout()
+            c.connectTimeout = t
+            c.readTimeout = t
+        }
+        val status = c.responseCode
+        if (status != 200) {
+            c.disconnect()
+            if (bound != null && (status == 401 || status == 403)) {
+                throw InspectError("auth_required", "${image.repo}: not authorized")
+            }
+            throw IOException("token request failed: HTTP $status")
+        }
+        val o = JSONObject(c.inputStream.use { readBody(it, bound).toString(Charsets.UTF_8) })
         return o.optString("token").ifEmpty { o.getString("access_token") }
     }
 
@@ -184,6 +282,43 @@ class Oci(
         /** True when [dir] already holds [expectedRef] with an intact image config. */
         fun isUpToDate(dir: File, expectedRef: String): Boolean =
             File(dir, CONFIG_FILE).exists() && installedRef(dir) == expectedRef
+
+        private const val REQUEST_TIMEOUT_MS = 8_000L
+        private const val MAX_BODY = 4 shl 20
+
+        /** Digest of the linux/[arch] manifest in an index; null when there is none. */
+        internal fun pickManifest(index: JSONObject, arch: String): String? {
+            val list = index.optJSONArray("manifests") ?: return null
+            for (i in 0 until list.length()) {
+                val m = list.optJSONObject(i) ?: continue
+                val p = m.optJSONObject("platform") ?: continue
+                if (p.optString("os") == "linux" && p.optString("architecture") == arch &&
+                    (arch != "arm" || p.optString("variant", "v7") == "v7")
+                ) {
+                    return m.optString("digest").ifEmpty { null }
+                }
+            }
+            return null
+        }
+
+        /** What [manifest] and the image [config] (its inner `config` object) say about the image. */
+        internal fun imageInfo(manifest: JSONObject, config: JSONObject): ImageInfo {
+            fun keys(key: String) = config.optJSONObject(key)?.keys()?.asSequence()?.toList().orEmpty()
+            fun list(key: String) = config.optJSONArray(key)?.let { a -> (0 until a.length()).map(a::getString) }.orEmpty()
+            val ports = keys("ExposedPorts").mapNotNull { k ->
+                if (k.substringAfter('/', "tcp") == "tcp") k.substringBefore('/').toIntOrNull() else null
+            }.distinct().sorted()
+            val env = list("Env").associate { it.substringBefore('=') to it.substringAfter('=', "") }
+            val layers = manifest.optJSONArray("layers")
+            val bytes = (0 until (layers?.length() ?: 0)).sumOf { layers!!.getJSONObject(it).optLong("size") }
+            return ImageInfo(ports, keys("Volumes").sorted(), env, list("Entrypoint"), list("Cmd"), bytes)
+        }
+
+        /** Whether [rootfs] has /usr/bin/env, as a file or a symlink (not followed). */
+        fun hasEnv(rootfs: File): Boolean {
+            val env = File(rootfs, "usr/bin/env").toPath()
+            return Files.isSymbolicLink(env) || Files.isRegularFile(env, LinkOption.NOFOLLOW_LINKS)
+        }
 
         internal fun supportsLayer(mediaType: String): Boolean =
             mediaType.endsWith("gzip") || mediaType.endsWith("zstd") || mediaType.endsWith(".tar")

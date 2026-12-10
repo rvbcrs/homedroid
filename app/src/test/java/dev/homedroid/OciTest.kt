@@ -132,4 +132,48 @@ class OciTest {
             )
         }
     }
+
+    @Test fun pickManifestMatchesPlatform() {
+        val index = JSONObject("""{"manifests":[
+          {"digest":"sha256:amd","platform":{"os":"linux","architecture":"amd64"}},
+          {"digest":"sha256:arm6","platform":{"os":"linux","architecture":"arm","variant":"v6"}},
+          {"digest":"sha256:arm7","platform":{"os":"linux","architecture":"arm","variant":"v7"}},
+          {"digest":"sha256:att","platform":{"os":"unknown","architecture":"unknown"}},
+          {"digest":"sha256:arm64","platform":{"os":"linux","architecture":"arm64"}}]}""")
+        assertEquals("sha256:arm64", Oci.pickManifest(index, "arm64"))
+        assertEquals("sha256:arm7", Oci.pickManifest(index, "arm"))
+        assertNull(Oci.pickManifest(index, "riscv64"))
+        assertNull(Oci.pickManifest(JSONObject("""{"manifests":[{"digest":"sha256:x"}]}"""), "arm64"))
+    }
+
+    @Test fun imageInfoReadsPortsVolumesEnvAndSize() {
+        val manifest = JSONObject("""{"layers":[{"size":104857600},{"size":83886080}]}""")
+        val config = JSONObject("""{"ExposedPorts":{"8080/tcp":{},"53/udp":{},"3001/tcp":{},"9000":{}},
+          "Volumes":{"/data":{},"/app/config":{}},"Env":["PATH=/bin","A=b=c","EMPTY"],
+          "Entrypoint":["/init"],"Cmd":["run"]}""")
+        val info = Oci.imageInfo(manifest, config)
+        assertEquals(listOf(3001, 8080, 9000), info.ports)
+        assertEquals(listOf("/app/config", "/data"), info.volumes)
+        assertEquals(mapOf("PATH" to "/bin", "A" to "b=c", "EMPTY" to ""), info.env)
+        assertEquals(listOf("/init"), info.entrypoint); assertEquals(listOf("run"), info.cmd)
+        assertEquals(188743680L, info.bytes); assertEquals("≈ 180 MB", info.size)
+    }
+
+    @Test fun imageInfoToleratesMissingAndNullMembers() {
+        for (cfg in listOf("{}", """{"ExposedPorts":null,"Volumes":null,"Env":null,"Entrypoint":null,"Cmd":null}""",
+            """{"ExposedPorts":{"53/udp":{}}}""")) {
+            val info = Oci.imageInfo(JSONObject("{}"), JSONObject(cfg))
+            assertEquals(cfg, emptyList<Int>(), info.ports); assertEquals(emptyList<String>(), info.volumes)
+            assertEquals(emptyMap<String, String>(), info.env); assertEquals("≈ 1 MB", info.size)
+        }
+    }
+
+    @Test fun hasEnvSeesFilesAndSymlinksButNotAnEmptyRootfs() {
+        val real = tmp.newFolder("real"); File(real, "usr/bin").mkdirs(); File(real, "usr/bin/env").writeText("")
+        assertTrue(Oci.hasEnv(real))
+        val linked = tmp.newFolder("linked"); File(linked, "usr/bin").mkdirs()
+        java.nio.file.Files.createSymbolicLink(File(linked, "usr/bin/env").toPath(), java.nio.file.Paths.get("/bin/busybox"))
+        assertTrue(Oci.hasEnv(linked))          // absolute guest link: dangling on the host, valid in the image
+        assertFalse(Oci.hasEnv(tmp.newFolder("scratch")))
+    }
 }
