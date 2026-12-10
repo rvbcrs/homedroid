@@ -194,4 +194,12 @@ class OciTest {
         assertTrue(Oci.hasEnv(linked))          // absolute guest link: dangling on the host, valid in the image
         assertFalse(Oci.hasEnv(tmp.newFolder("scratch")))
     }
+
+    @Test fun aPullsUnfinishedFolderSitsBesideTheImage() {
+        val dest = File(tmp.root, "images/custom-kuma-server")
+        val partial = Oci.partialDir(dest)
+        assertEquals(dest.parentFile, partial.parentFile)
+        assertEquals("custom-kuma-server.partial", partial.name)
+        assertNotEquals(dest, partial)
+    }
 }

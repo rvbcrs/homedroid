@@ -123,7 +123,11 @@ class CustomModules(
         cfg.setDisabled(id, false)
         try {
             alpine.removeGuestHost(apps.dataDir(def))
-            for (key in def.images.keys) alpine.removeGuestHost(apps.imageDir(def, key))
+            for (key in def.images.keys) {
+                alpine.removeGuestHost(apps.imageDir(def, key))
+                // A failed pull's folder; the next pull would clear it, but this id may never return.
+                alpine.removeGuestHost(Oci.partialDir(apps.imageDir(def, key)))
+            }
         } catch (e: java.io.IOException) {
             return error(500, "delete_failed", "${old.name} was deleted, but some of its files could not be removed: ${e.message}")
         }

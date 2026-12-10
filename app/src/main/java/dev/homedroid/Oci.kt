@@ -69,7 +69,7 @@ class Oci(
         if (resolvedDigest == null) resolvedDigest = configDigest
         val config = fetchJson(image, "blobs/$configDigest", "*/*")
 
-        val partial = File(dest.path + ".partial")
+        val partial = partialDir(dest)
         partial.deleteRecursivelyNoFollow()
         val tar = Tar(partial, oci = true)
         val layers = manifest.getJSONArray("layers")
@@ -383,6 +383,9 @@ class Oci(
             "application/vnd.oci.image.manifest.v1+json",
             "application/vnd.docker.distribution.manifest.v2+json",
         ).joinToString()
+
+        /** Where [pull] unpacks an image before moving it to [dest]; a failed pull leaves it behind. */
+        fun partialDir(dest: File) = File(dest.path + ".partial")
 
         /** Registry architecture name for the ABI the app runs as. */
         fun archFor(nativeLibDir: File) = when (nativeLibDir.name) {
