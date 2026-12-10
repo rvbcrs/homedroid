@@ -7351,7 +7351,7 @@ const dom = {list: [], error: null, config: '', deploys: [], apps: []};
 async function renderDomains() {
   const [d, deploys, mods] = await Promise.all([api('domains'), api('deploys').catch(() => []), api('modules').catch(() => ({apps: []}))]);
   dom.list = d.domains || []; dom.error = d.error; dom.config = d.config; dom.deploys = deploys;
-  dom.apps = (mods.apps || []).map(a => ({id: a.id, name: a.name, installed: a.installed}));
+  dom.apps = (mods.apps || []).map(a => ({id: a.id, name: a.name, installed: a.installed, port: a.port}));
   const verified = dom.list.filter(x => x.verified).length;
   setHTML($('#domBody'), `${dom.error ? `<div style="margin-bottom:16px">${notice('bad', `<b>Caddy can’t load the domains config.</b><br>${esc(dom.error)}<br><span class="hint">Fix the target or Caddyfile it mentions and save any domain again to retry.${dom.config ? ' Managed file: <span class="mono">' + esc(dom.config) + '</span>' : ''}</span>`)}</div>` : ''}
     ${dom.list.length ? `<div class="grid">${dom.list.map(domCard).join('')}</div><p class="hint" style="margin-top:10px">${dom.list.length} ${dom.list.length === 1 ? 'domain' : 'domains'}, ${verified} verified.</p>`
@@ -7391,7 +7391,8 @@ function targetValueControl(type, t) {
   const v = t && t.type === type ? targetValue(t) : '';
   if (type === 'deploy') return `<select aria-label="Deployment" required>${dom.deploys.length ? dom.deploys.map(d => `<option value="${esc(d.id)}" ${d.id === v ? 'selected' : ''}>${esc(d.name)} · port ${d.port}</option>`).join('') : '<option value="">No deployments yet</option>'}</select>`;
   if (type === 'app') {
-    const apps = dom.apps.filter(a => a.installed || a.id === v);
+    // Only an installed app with a port can serve a domain; the current target stays listed.
+    const apps = dom.apps.filter(a => (a.installed && a.port > 0) || a.id === v);
     return `<select aria-label="App" required>${apps.length ? apps.map(a => `<option value="${esc(a.id)}" ${a.id === v ? 'selected' : ''}>${esc(a.name)}</option>`).join('') : '<option value="">No apps installed</option>'}</select>`;
   }
   if (type === 'static') return `<input aria-label="Folder inside ~/www" value="${esc(v)}" placeholder="blog   (a folder in ~/www; empty for ~/www itself)" spellcheck="false" autocomplete="off">`;

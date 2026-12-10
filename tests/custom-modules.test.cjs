@@ -334,6 +334,27 @@ test('Delete asks first, naming the module, and translates a refusal', async () 
   await busy.customModuleDelete({id: 'custom-kuma', name: 'Uptime Kuma'});
   assert.deepEqual(busy.toasts, [{msg: busy.customModuleCopy.en.errBusy, bad: true}]);
 });
+test('the domain target picker offers only installed apps with a port, and keeps the one selected', async () => {
+  const helpers = html.slice(html.indexOf('const TARGET_TYPES'), html.indexOf('\n', html.indexOf('const targetValue =')));
+  const start = html.indexOf('// ---- Domains'), end = html.indexOf('\n// ---- ', start + 1);
+  assert.ok(helpers.length > 0 && start > 0 && end > start);
+  const ctx = vm.createContext({
+    CHG: {}, ACT: {}, registerPage() {}, $: () => ({}), setHTML() {}, esc: s => String(s ?? ''), icon: n => n,
+    notice: (kind, h) => h, emptyState: () => '',
+    api: async p => (p === 'domains' ? {domains: []} : p === 'deploys' ? [] : {apps: [
+      {id: 'jellyfin', name: 'Jellyfin', installed: true, port: 8096},
+      {id: 'custom-bot', name: 'Bot', custom: true, installed: true, port: 0},
+      {id: 'custom-old', name: 'Old', custom: true, installed: true, port: 0},
+      {id: 'seerr', name: 'Seerr', installed: false, port: 5055},
+    ]}),
+  });
+  vm.runInContext(`${helpers}\n${html.slice(start, end)}\nthis.T = {renderDomains, targetValueControl};`, ctx);
+  await ctx.T.renderDomains();
+  const options = h => [...h.matchAll(/<option value="([^"]*)"/g)].map(m => m[1]);
+  assert.deepEqual(options(ctx.T.targetValueControl('app', null)), ['jellyfin']);
+  // A domain that already points at a port-less module still shows it, so saving keeps the target.
+  assert.deepEqual(options(ctx.T.targetValueControl('app', {type: 'app', id: 'custom-old'})), ['jellyfin', 'custom-old']);
+});
 test('the Cluster placement table offers no Move or Install on… for a custom module', () => {
   const start = html.indexOf('async function renderPlacement(c)');
   const end = html.indexOf('/** Picks phones for moving', start);
