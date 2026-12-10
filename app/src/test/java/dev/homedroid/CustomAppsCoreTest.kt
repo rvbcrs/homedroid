@@ -90,4 +90,31 @@ class CustomAppsCoreTest {
         assertEquals(2, logged.size)
         for (broken in listOf("{not json", "{}", "[1,2]", "")) { f.writeText(broken); assertEquals(broken, 0, CustomAppsCore.load(f).size) }
     }
+
+    @Test fun refRefusesOddPathsAndTagPlusDigest() {
+        listOf("a/../b:1", "a/./b:1", "a//b:1", "/a:1", "a/b:c/d:1", "a/b/:1",
+            "nginx:1@sha256:" + "a".repeat(64)).forEach {
+            assertEquals(it, "ref_bad", code { CustomAppsCore.checkRef(it) })
+        }
+    }
+    @Test fun refusesColonAndNonAsciiVolumes() {
+        assertEquals("volume_bad", code { CustomAppsCore.volumeName("/\u00e9") })
+        assertEquals("volume_bad", code { CustomAppsCore.fromJson(def("volumes" to JSONArray(listOf("/\u00e9")))) })
+        assertEquals("volume_bad", code { CustomAppsCore.fromJson(def("volumes" to JSONArray(listOf("/a:/etc")))) })
+    }
+    @Test fun capsTheSizeLabel() {
+        assertEquals("", CustomAppsCore.fromJson(def().apply { remove("size") }).size)
+        assertEquals("x".repeat(32), CustomAppsCore.fromJson(def("size" to "x".repeat(32))).size)
+        assertEquals("size_bad", code { CustomAppsCore.fromJson(def("size" to "x".repeat(33))) })
+    }
+    @Test fun splitCommandEscapes() {
+        assertEquals("command_bad", code { CustomAppsCore.splitCommand("echo a\\") })
+        assertEquals(listOf("echo", "a\"b"), CustomAppsCore.splitCommand("""echo "a\"b""""))
+    }
+    @Test fun numberedIdsStayWithinTheLimit() {
+        val taken = CustomAppsCore.idFor("x".repeat(60), emptySet())
+        assertEquals(39, taken.length)
+        val next = CustomAppsCore.idFor("x".repeat(60), setOf(taken))
+        assertEquals(39, next.length); assertTrue(next.endsWith("2")); assertTrue(next != taken)
+    }
 }

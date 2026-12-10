@@ -31,6 +31,7 @@ object CustomAppsCore {
     private const val MAX_ENV_VALUE = 4096
     private const val MAX_ARGS = 32
     private const val MAX_ARG = 1024
+    private const val MAX_SIZE = 32
 
     private val ID = Regex("custom-[a-z0-9]{1,$MAX_ID_BASE}")
     private val DIGEST = Regex("sha256:[0-9a-f]{64}")
@@ -49,10 +50,13 @@ object CustomAppsCore {
         if (ref.isEmpty() || ref.length > MAX_REF || ref.any { it.isWhitespace() || it.isISOControl() }) throw Invalid("ref_bad")
         val at = ref.indexOf('@')
         val name = if (at >= 0) ref.substring(0, at) else ref
-        if (name.isEmpty() || !REF_NAME.matches(name) || name.startsWith("/") || name.endsWith("/") || name.contains("//"))
-            throw Invalid("ref_bad")
+        if (!REF_NAME.matches(name)) throw Invalid("ref_bad")
         val colon = name.lastIndexOf(':')
         val tagged = colon > name.lastIndexOf('/')
+        val repo = if (tagged) name.substring(0, colon) else name
+        // Only the first segment (the registry) may carry a port; the rest end up in a URL path.
+        val segments = repo.split('/')
+        if (segments.any { it.isEmpty() || it == "." || it == ".." } || segments.drop(1).any { ':' in it }) throw Invalid("ref_bad")
         if (at >= 0) {
             // A tag next to a digest would end up in the repository name when pulled.
             if (tagged || !DIGEST.matches(ref.substring(at + 1))) throw Invalid("ref_bad")
@@ -60,7 +64,7 @@ object CustomAppsCore {
         }
         if (!tagged) throw Invalid("ref_floating")
         val tag = name.substring(colon + 1)
-        if (name.substring(0, colon).let { it.isEmpty() || it.endsWith("/") } || !TAG.matches(tag)) throw Invalid("ref_bad")
+        if (!TAG.matches(tag)) throw Invalid("ref_bad")
         if (tag == "latest") throw Invalid("ref_floating")
     }
 
@@ -86,7 +90,13 @@ object CustomAppsCore {
         val port = port(o.opt("port"))
         val web = port != null && o.optBoolean("web", false)
         return CustomApp(id, name, image, port, web, volumes(o.opt("volumes")), env(o.opt("env")),
-            command(o.opt("command")), o.opt("size") as? String ?: "")
+            command(o.opt("command")), size(o.opt("size")))
+    }
+
+    private fun size(v: Any?): String {
+        if (v == null || v == JSONObject.NULL) return ""
+        if (v !is String || v.length > MAX_SIZE) throw Invalid("size_bad")
+        return v
     }
 
     private fun port(v: Any?): Int? {
@@ -104,7 +114,7 @@ object CustomAppsCore {
         val out = ArrayList<String>()
         for (i in 0 until v.length()) {
             val path = v.opt(i) as? String ?: throw Invalid("volume_bad")
-            if (path.length > MAX_PATH || !path.startsWith("/") || path.endsWith("/") || path.any { it.isISOControl() }) throw Invalid("volume_bad")
+            if (path.length > MAX_PATH || !path.startsWith("/") || path.endsWith("/") || path.any { it.isISOControl() || it == ':' }) throw Invalid("volume_bad")
             if (path.substring(1).split('/').any { it.isEmpty() || it == "." || it == ".." }) throw Invalid("volume_bad")
             out += path
         }
