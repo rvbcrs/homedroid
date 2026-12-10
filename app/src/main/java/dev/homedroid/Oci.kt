@@ -109,7 +109,12 @@ class Oci(
      */
     fun inspect(ref: String, deadlineMs: Long = 20_000): ImageInfo {
         val bound = Bound(System.currentTimeMillis() + deadlineMs)
-        val image = parse(ref)
+        val image = try {
+            if (ref.isEmpty() || ref.any { it.isWhitespace() || it.isISOControl() }) throw IllegalArgumentException(ref)
+            parse(ref)
+        } catch (e: RuntimeException) {
+            throw InspectError("ref_bad", "bad image reference")
+        }
         try {
             var manifest = fetchJson(image, "manifests/${image.reference}", MANIFEST_TYPES, bound)
             if (manifest.has("manifests")) {
@@ -129,6 +134,8 @@ class Oci(
         } catch (e: IOException) {
             throw InspectError("network", e.message ?: "network error")
         } catch (e: JSONException) {
+            throw InspectError("network", "unexpected registry response")
+        } catch (e: RuntimeException) {
             throw InspectError("network", "unexpected registry response")
         }
     }
@@ -179,16 +186,6 @@ class Oci(
         }
     }
 
-    /** The [InspectError] for a bounded request's HTTP [code], or null to carry on. */
-    private fun boundedError(code: Int, image: ImageRef, withAuth: Boolean): InspectError? = when (code) {
-        200, 301, 302, 303, 307, 308 -> null
-        401 -> if (image.token != null || !withAuth) InspectError("auth_required", "${image.repo}: not authorized") else null
-        403 -> InspectError("auth_required", "${image.repo}: not authorized")
-        404 -> InspectError("not_found", "${image.repo}: not found")
-        429, in 500..599 -> InspectError("try_later", "${image.repo}: HTTP $code, try again later")
-        else -> InspectError("network", "${image.repo}: HTTP $code")
-    }
-
     /** GET from the registry, handling anonymous token auth and blob redirects. */
     private fun open(image: ImageRef, path: String, accept: String, bound: Bound? = null): InputStream {
         var url = URL("https://${image.registry}/v2/${image.repo}/$path")
@@ -209,7 +206,7 @@ class Oci(
                 if (withAuth) image.token?.let { setRequestProperty("Authorization", "Bearer $it") }
             }
             val status = c.responseCode
-            if (bound != null) boundedError(status, image, withAuth)?.let { c.disconnect(); throw it }
+            if (bound != null) boundedError(status, image.repo, image.token != null || !withAuth)?.let { c.disconnect(); throw it }
             when (val code = status) {
                 200 -> return c.inputStream
                 301, 302, 303, 307, 308 -> {
@@ -220,8 +217,11 @@ class Oci(
                 }
                 401 -> {
                     if (image.token != null || !withAuth) throw IOException("${image.repo}: not authorized")
-                    image.token = token(c.getHeaderField("WWW-Authenticate") ?: throw IOException("no auth challenge"), image, bound)
-                    c.disconnect()
+                    try {
+                        image.token = token(c.getHeaderField("WWW-Authenticate") ?: throw IOException("no auth challenge"), image, bound)
+                    } finally {
+                        c.disconnect()
+                    }
                 }
                 429, 500, 502, 503, 504 -> {
                     // Rate limited or briefly unavailable: wait as asked, then retry.
@@ -238,7 +238,13 @@ class Oci(
 
     private fun token(challenge: String, image: ImageRef, bound: Bound? = null): String {
         val params = Regex("""(\w+)="([^"]*)"""").findAll(challenge).associate { it.groupValues[1] to it.groupValues[2] }
-        val realm = params["realm"] ?: throw IOException("bad auth challenge")
+        val realm = params["realm"]
+        if (bound != null && (!challenge.startsWith("Bearer", ignoreCase = true) || realm == null ||
+                !(realm.startsWith("https://") || realm.startsWith("http://")))
+        ) {
+            throw InspectError("auth_required", "${image.repo}: unsupported auth challenge")
+        }
+        if (realm == null) throw IOException("bad auth challenge")
         val service = params["service"]?.let { "&service=$it" }.orEmpty()
         val scope = params["scope"] ?: "repository:${image.repo}:pull"
         val c = URL("$realm?scope=$scope$service").openConnection() as HttpURLConnection
@@ -247,16 +253,17 @@ class Oci(
             c.connectTimeout = t
             c.readTimeout = t
         }
-        val status = c.responseCode
-        if (status != 200) {
-            c.disconnect()
-            if (bound != null && (status == 401 || status == 403)) {
-                throw InspectError("auth_required", "${image.repo}: not authorized")
+        try {
+            val status = c.responseCode
+            if (status != 200) {
+                if (bound != null) boundedError(status, image.repo, hasToken = true)?.let { throw it }
+                throw IOException("token request failed: HTTP $status")
             }
-            throw IOException("token request failed: HTTP $status")
+            val o = JSONObject(c.inputStream.use { readBody(it, bound).toString(Charsets.UTF_8) })
+            return o.optString("token").ifEmpty { o.getString("access_token") }
+        } finally {
+            c.disconnect()
         }
-        val o = JSONObject(c.inputStream.use { readBody(it, bound).toString(Charsets.UTF_8) })
-        return o.optString("token").ifEmpty { o.getString("access_token") }
     }
 
     companion object {
@@ -285,6 +292,20 @@ class Oci(
 
         private const val REQUEST_TIMEOUT_MS = 8_000L
         private const val MAX_BODY = 4 shl 20
+
+        /**
+         * The [InspectError] for a bounded request's HTTP [code], or null to carry on (success,
+         * redirect, or a first 401 that starts the token round). [hasToken] is true once a token
+         * was sent or the request left the registry, so a 401 is final.
+         */
+        internal fun boundedError(code: Int, repo: String, hasToken: Boolean): InspectError? = when (code) {
+            200, 301, 302, 303, 307, 308 -> null
+            401 -> if (hasToken) InspectError("auth_required", "$repo: not authorized") else null
+            403 -> InspectError("auth_required", "$repo: not authorized")
+            404 -> InspectError("not_found", "$repo: not found")
+            429, in 500..599 -> InspectError("try_later", "$repo: HTTP $code, try again later")
+            else -> InspectError("network", "$repo: HTTP $code")
+        }
 
         /** Digest of the linux/[arch] manifest in an index; null when there is none. */
         internal fun pickManifest(index: JSONObject, arch: String): String? {

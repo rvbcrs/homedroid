@@ -146,6 +146,24 @@ class OciTest {
         assertNull(Oci.pickManifest(JSONObject("""{"manifests":[{"digest":"sha256:x"}]}"""), "arm64"))
     }
 
+    @Test fun pickManifestTreatsArmWithoutVariantAsV7() {
+        val index = JSONObject("""{"manifests":[
+          {"digest":"sha256:arm6","platform":{"os":"linux","architecture":"arm","variant":"v6"}},
+          {"digest":"sha256:armx","platform":{"os":"linux","architecture":"arm"}}]}""")
+        assertEquals("sha256:armx", Oci.pickManifest(index, "arm"))
+    }
+
+    @Test fun boundedErrorMapsHttpStatusToInspectCodes() {
+        fun code(status: Int, hasToken: Boolean = false) = Oci.boundedError(status, "lib/app", hasToken)?.code
+        for (ok in listOf(200, 301, 302, 303, 307, 308)) assertNull("$ok", code(ok))
+        assertNull(code(401))                       // first 401: token round
+        assertEquals("auth_required", code(401, hasToken = true))
+        assertEquals("auth_required", code(403))
+        assertEquals("not_found", code(404))
+        for (s in listOf(429, 500, 502, 503, 504)) assertEquals("$s", "try_later", code(s))
+        for (s in listOf(400, 418)) assertEquals("$s", "network", code(s))
+    }
+
     @Test fun imageInfoReadsPortsVolumesEnvAndSize() {
         val manifest = JSONObject("""{"layers":[{"size":104857600},{"size":83886080}]}""")
         val config = JSONObject("""{"ExposedPorts":{"8080/tcp":{},"53/udp":{},"3001/tcp":{},"9000":{}},
