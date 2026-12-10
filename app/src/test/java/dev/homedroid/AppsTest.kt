@@ -293,6 +293,17 @@ class AppsTest {
         assertEquals("custom-aaaa", CustomCatalog.get(f, builtin, { logs += it }).last().id)
         assertTrue(logs.single().contains("skipped"))
     }
+    @Test fun storageSiblingsLeaveTheAppItselfOutByIdNotByInstance() {
+        val text = catalogFile().readText()
+        val catalog = Apps.parse(text)
+        // The app comes from an earlier read of the catalog: equal ids, other instances.
+        val jellyfin = Apps.parse(text).single { it.id == "jellyfin" }
+        val siblings = Apps.storageSiblings(catalog, jellyfin).map { it.id }
+        assertFalse("jellyfin" in siblings)
+        assertTrue("qbittorrent" in siblings)
+        val kuma = CustomAppsCore.fromJson(org.json.JSONObject("""{"id":"custom-kuma","name":"Kuma","image":"a/b:1","port":3001}"""))
+        assertEquals(emptyList<AppDef>(), Apps.storageSiblings(Apps.merge(catalog, listOf(kuma)), Apps.merge(emptyList(), listOf(kuma)).single()))
+    }
     @Test fun catalogSaveKeepsEntriesItCannotLoadAndReportsTheirIds() {
         val f = File(tmp.root, "custom-apps.json").apply { writeText("""[{"id":"custom-old","port":"x"}]""") }
         CustomCatalog.save(f, listOf(custom("custom-aaaa")))

@@ -163,6 +163,12 @@ class Apps(ctx: Context, private val paths: Paths) {
     companion object {
         fun customFile(root: File) = File(root, CustomAppsCore.FILE)
 
+        /**
+         * The other apps of [catalog] that use [app]'s data location. Compared by id: a custom
+         * module's [AppDef] is built again on every read of the catalog.
+         */
+        fun storageSiblings(catalog: List<AppDef>, app: AppDef) = catalog.filter { it.storageKey == app.storageKey && it.id != app.id }
+
         /** [builtin] followed by [custom]; a definition carrying a built-in id never replaces it. */
         fun merge(builtin: List<AppDef>, custom: List<CustomApp>): List<AppDef> {
             val taken = builtin.mapTo(HashSet()) { it.id }

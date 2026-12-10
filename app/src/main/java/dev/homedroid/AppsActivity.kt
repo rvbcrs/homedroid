@@ -1398,7 +1398,7 @@ class AppsActivity : MobileActivity() {
         }
         cfg.setStorageDir(app, dir?.path)
         if (ServerService.running) ServerService.reconcile(this)
-        val sharing = apps.catalog.filter { it.storageKey == app.storageKey && it != app }.joinToString { it.name }
+        val sharing = Apps.storageSiblings(apps.catalog, app).joinToString { it.name }
         design.snackbar("${app.name}${if (sharing.isEmpty()) "" else " and $sharing"} now use ${dir ?: "app storage"}. Existing files were not moved.", long = true)
     }
 
