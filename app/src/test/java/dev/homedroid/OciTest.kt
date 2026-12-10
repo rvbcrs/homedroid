@@ -153,6 +153,24 @@ class OciTest {
         assertEquals("sha256:armx", Oci.pickManifest(index, "arm"))
     }
 
+    @Test fun aSingleManifestImageMustBeForThisPhonesCpu() {
+        fun code(config: String, arch: String) =
+            try { Oci.checkConfigArch(JSONObject(config), arch, "example/app:1"); "" } catch (e: Oci.InspectError) { e.code }
+        assertEquals("", code("""{"os":"linux","architecture":"arm64","config":{}}""", "arm64"))
+        assertEquals("", code("""{"os":"linux","architecture":"amd64"}""", "amd64"))
+        assertEquals("no_arch", code("""{"os":"linux","architecture":"amd64"}""", "arm64"))
+        assertEquals("no_arch", code("""{"os":"linux","architecture":"arm64"}""", "amd64"))
+        assertEquals("no_arch", code("""{"os":"windows","architecture":"amd64"}""", "amd64"))
+        // The variant rule of an index applies: arm means v7, and arm without a variant counts as v7.
+        assertEquals("", code("""{"os":"linux","architecture":"arm","variant":"v7"}""", "arm"))
+        assertEquals("", code("""{"os":"linux","architecture":"arm"}""", "arm"))
+        assertEquals("no_arch", code("""{"os":"linux","architecture":"arm","variant":"v6"}""", "arm"))
+        assertEquals("", code("""{"os":"linux","architecture":"arm64","variant":"v8"}""", "arm64"))
+        // A config that names no CPU is let through rather than breaking an unusual image.
+        assertEquals("", code("""{"config":{}}""", "arm64"))
+        assertEquals("", code("""{"os":"linux","architecture":""}""", "arm64"))
+    }
+
     @Test fun boundedErrorMapsHttpStatusToInspectCodes() {
         fun code(status: Int, hasToken: Boolean = false) = Oci.boundedError(status, "lib/app", hasToken)?.code
         for (ok in listOf(200, 301, 302, 303, 307, 308)) assertNull("$ok", code(ok))

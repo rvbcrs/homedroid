@@ -66,8 +66,12 @@ class Oci(
             manifest = fetchJson(image, "manifests/$resolvedDigest", MANIFEST_TYPES)
         }
         val configDigest = manifest.getJSONObject("config").getString("digest")
-        if (resolvedDigest == null) resolvedDigest = configDigest
         val config = fetchJson(image, "blobs/$configDigest", "*/*")
+        if (resolvedDigest == null) {
+            // Without an index, only the config says which CPU the image is for.
+            checkConfigArch(config, arch, ref)
+            resolvedDigest = configDigest
+        }
 
         val partial = partialDir(dest)
         partial.deleteRecursivelyNoFollow()
@@ -117,7 +121,8 @@ class Oci(
         }
         try {
             var manifest = fetchJson(image, "manifests/${image.reference}", MANIFEST_TYPES, bound)
-            if (manifest.has("manifests")) {
+            val index = manifest.has("manifests")
+            if (index) {
                 val digest = pickManifest(manifest, arch) ?: throw InspectError("no_arch", "$ref has no linux/$arch image")
                 manifest = fetchJson(image, "manifests/$digest", MANIFEST_TYPES, bound)
             }
@@ -128,6 +133,7 @@ class Oci(
             }
             val configDigest = manifest.getJSONObject("config").getString("digest")
             val config = fetchJson(image, "blobs/$configDigest", "*/*", bound)
+            if (!index) checkConfigArch(config, arch, ref)
             return imageInfo(manifest, config.optJSONObject("config") ?: JSONObject())
         } catch (e: InspectError) {
             throw e
@@ -313,13 +319,27 @@ class Oci(
             for (i in 0 until list.length()) {
                 val m = list.optJSONObject(i) ?: continue
                 val p = m.optJSONObject("platform") ?: continue
-                if (p.optString("os") == "linux" && p.optString("architecture") == arch &&
-                    (arch != "arm" || p.optString("variant", "v7") == "v7")
-                ) {
-                    return m.optString("digest").ifEmpty { null }
-                }
+                if (platformMatches(p, arch)) return m.optString("digest").ifEmpty { null }
             }
             return null
+        }
+
+        /**
+         * Whether [p], an index entry's platform or an image config, is linux/[arch]. For arm only
+         * v7 matches, and arm without a variant counts as v7.
+         */
+        private fun platformMatches(p: JSONObject, arch: String) =
+            p.optString("os") == "linux" && p.optString("architecture") == arch &&
+                (arch != "arm" || p.optString("variant", "v7") == "v7")
+
+        /**
+         * Refuses a single-platform image (no index) whose [config] blob names another CPU than
+         * [arch], by the rule [pickManifest] applies to an index. A config that names no
+         * architecture passes, so an unusual image is not broken.
+         */
+        internal fun checkConfigArch(config: JSONObject, arch: String, ref: String) {
+            if (config.optString("architecture").isEmpty() || platformMatches(config, arch)) return
+            throw InspectError("no_arch", "$ref has no linux/$arch image")
         }
 
         /** What [manifest] and the image [config] (its inner `config` object) say about the image. */
