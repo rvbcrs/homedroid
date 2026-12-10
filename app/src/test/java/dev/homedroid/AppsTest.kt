@@ -1,10 +1,13 @@
 package dev.homedroid
 
 import org.junit.Assert.*
+import org.json.JSONArray
 import org.junit.Test
 import java.io.File
 
 class AppsTest {
+    @get:org.junit.Rule val tmp = org.junit.rules.TemporaryFolder()
+
     @Test fun parsesRealCatalogWithValidUpdateSpecs() {
         val file = listOf(File("src/main/assets/apps.json"), File("app/src/main/assets/apps.json")).first(File::isFile)
         val catalog = Apps.parse(file.readText())
@@ -249,5 +252,56 @@ class AppsTest {
         val builtin = Apps.parse(catalogFile().readText())
         val f = File.createTempFile("custom", ".json").apply { writeText("{not json"); deleteOnExit() }
         assertEquals(builtin.map { it.id }, Apps.merge(builtin, CustomAppsCore.load(f)).map { it.id })
+    }
+
+    private fun custom(id: String) = CustomApp(id, "App", "a/b:1", 3001, true, emptyList(), emptyMap(), emptyList(), "")
+
+    @Test fun catalogCacheDoesNotRereadAnUnchangedFile() {
+        val builtin = Apps.parse(catalogFile().readText())
+        val f = File(tmp.root, "custom-apps.json"); CustomAppsCore.save(f, listOf(custom("custom-aaaa")))
+        var loads = 0
+        val loader = { file: File, log: (String) -> Unit -> loads++; CustomAppsCore.load(file, log) }
+        val first = CustomCatalog.get(f, builtin, loader = loader)
+        assertSame(first, CustomCatalog.get(f, builtin, loader = loader))
+        assertEquals(1, loads)
+        assertEquals("custom-aaaa", first.last().id)
+    }
+    @Test fun catalogCacheReloadsWhenTheFileChangesFromOutside() {
+        val builtin = Apps.parse(catalogFile().readText())
+        val f = File(tmp.root, "custom-apps.json"); CustomAppsCore.save(f, listOf(custom("custom-aaaa")))
+        assertEquals("custom-aaaa", CustomCatalog.get(f, builtin).last().id)
+        f.writeText(JSONArray().put(CustomAppsCore.toJson(custom("custom-bbbbb"))).toString())
+        assertEquals("custom-bbbbb", CustomCatalog.get(f, builtin).last().id)
+        f.delete()
+        assertEquals(builtin.map { it.id }, CustomCatalog.get(f, builtin).map { it.id })
+    }
+    @Test fun catalogCacheFallsBackToBuiltInsOnMalformedFilesAndFailures() {
+        val builtin = Apps.parse(catalogFile().readText())
+        val f = File(tmp.root, "custom-apps.json").apply { writeText("{not json") }
+        val logs = ArrayList<String>()
+        assertEquals(builtin.map { it.id }, CustomCatalog.get(f, builtin, { logs += it }).map { it.id })
+        assertTrue(logs.any { "unreadable" in it })
+        val g = File(tmp.root, "other.json").apply { writeText("[]") }
+        val failing = { _: File, _: (String) -> Unit -> throw IllegalStateException("boom") }
+        assertSame(builtin, CustomCatalog.get(g, builtin, { logs += it }, failing))
+        assertTrue(logs.any { "boom" in it })
+    }
+    @Test fun catalogCacheLogsSkippedEntries() {
+        val builtin = Apps.parse(catalogFile().readText())
+        val f = File(tmp.root, "custom-apps.json").apply { writeText("""[{"id":"x"},""" + CustomAppsCore.toJson(custom("custom-aaaa")) + "]") }
+        val logs = ArrayList<String>()
+        assertEquals("custom-aaaa", CustomCatalog.get(f, builtin, { logs += it }).last().id)
+        assertTrue(logs.single().contains("skipped"))
+    }
+    @Test fun aSaveInvalidatesEvenWhenLengthAndMtimeAreUnchanged() {
+        val builtin = Apps.parse(catalogFile().readText())
+        val f = File(tmp.root, "custom-apps.json")
+        CustomCatalog.save(f, listOf(custom("custom-aaaa")))
+        assertEquals("custom-aaaa", CustomCatalog.get(f, builtin).last().id)
+        val stamp = f.lastModified(); val length = f.length()
+        CustomCatalog.save(f, listOf(custom("custom-bbbb")))
+        f.setLastModified(stamp)
+        assertEquals(length, f.length()); assertEquals(stamp, f.lastModified())
+        assertEquals("custom-bbbb", CustomCatalog.get(f, builtin).last().id)
     }
 }

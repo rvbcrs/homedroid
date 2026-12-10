@@ -96,28 +96,14 @@ class AppDef(
 class Apps(ctx: Context, private val paths: Paths) {
     private val builtin: List<AppDef> = ctx.assets.open("apps.json").bufferedReader().use { parse(it.readText()) }
 
-    private var seenModified = -1L
-    private var seenLength = -1L
-    private var merged: List<AppDef> = builtin
-
     /** Built-in apps plus the user's custom ones; the custom file is re-read when it changes. */
-    val catalog: List<AppDef> get() = synchronized(lock) {
-        val file = customFile(paths.root)
-        val modified = file.lastModified()
-        val length = file.length()
-        if (modified != seenModified || length != seenLength) {
-            merged = try { merge(builtin, CustomAppsCore.load(file)) } catch (_: Exception) { builtin }
-            seenModified = modified; seenLength = length
-        }
-        merged
-    }
+    val catalog: List<AppDef> get() = CustomCatalog.get(customFile(paths.root), builtin, ::logCustom)
 
-    fun custom(): List<CustomApp> = synchronized(lock) { CustomAppsCore.load(customFile(paths.root)) }
+    fun custom(): List<CustomApp> = CustomCatalog.load(customFile(paths.root), ::logCustom)
 
-    fun saveCustom(list: List<CustomApp>) = synchronized(lock) {
-        CustomAppsCore.save(customFile(paths.root), list)
-        seenModified = -1L
-    }
+    fun saveCustom(list: List<CustomApp>) = CustomCatalog.save(customFile(paths.root), list)
+
+    private fun logCustom(message: String) { android.util.Log.w("Homedroid", message) }
 
     private val dir = File(paths.root, "apps").also { it.mkdirs() }
 
@@ -172,8 +158,6 @@ class Apps(ctx: Context, private val paths: Paths) {
     }
 
     companion object {
-        private val lock = Any()
-
         fun customFile(root: File) = File(root, CustomAppsCore.FILE)
 
         /** [builtin] followed by [custom]; a definition carrying a built-in id never replaces it. */
@@ -259,5 +243,44 @@ class Apps(ctx: Context, private val paths: Paths) {
         private fun JSONArray.strings() = (0 until length()).map(::getString)
 
         private fun JSONObject.toMap(): Map<String, String> = keys().asSequence().associateWith(::getString)
+    }
+}
+
+/**
+ * The merged catalog, shared by every [Apps] in the process and kept per custom file. It is re-read
+ * when the file's mtime or length differ from the last read (edits from outside the process) or when
+ * [save] ran since (a rewrite of the same length within one mtime tick). Free of Android for testing.
+ */
+object CustomCatalog {
+    private class Entry(val modified: Long, val length: Long, val generation: Long, val apps: List<AppDef>)
+
+    private val lock = Any()
+    private val entries = HashMap<String, Entry>()
+    private var generation = 0L
+
+    /** [builtin] plus the custom definitions in [file]; any failure reading them yields [builtin]. */
+    fun get(
+        file: File, builtin: List<AppDef>, log: (String) -> Unit = {},
+        loader: (File, (String) -> Unit) -> List<CustomApp> = { f, l -> CustomAppsCore.load(f, l) },
+    ): List<AppDef> = synchronized(lock) {
+        val key = file.absolutePath
+        val modified = file.lastModified()
+        val length = file.length()
+        entries[key]?.takeIf { it.modified == modified && it.length == length && it.generation == generation }?.let { return it.apps }
+        val apps = try {
+            Apps.merge(builtin, loader(file, log))
+        } catch (e: Exception) {
+            log("${file.name}: custom modules not loaded (${e.javaClass.simpleName}: ${e.message})")
+            builtin
+        }
+        entries[key] = Entry(modified, length, generation, apps)
+        apps
+    }
+
+    fun load(file: File, log: (String) -> Unit = {}): List<CustomApp> = synchronized(lock) { CustomAppsCore.load(file, log) }
+
+    fun save(file: File, list: List<CustomApp>) = synchronized(lock) {
+        CustomAppsCore.save(file, list)
+        generation++
     }
 }
