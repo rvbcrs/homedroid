@@ -65,6 +65,11 @@ class FileBrowser(private val ctx: Context, private val paths: Paths) {
             val dir = apps.libraryDir(app, cfg, alpine)!!
             add(FileRoot(key.lowercase(), "${app.storageLabel} (${group.joinToString { it.name }})", dir))
         }
+        // A module's own folder holds `.secret` and more; only its files folder is shown.
+        for (app in apps.installed()) {
+            val sub = app.filesDir ?: continue
+            add(FileRoot(CustomAppsCore.fileRootId(app.id), app.name, File(apps.dataDir(app), sub).apply { mkdirs() }))
+        }
         add(FileRoot("home", "Home (SSH, web hosting in www)", paths.home))
         // Upload a .gguf model from the computer here, then pick it in AI.
         if (AiConfig(ctx).enabled) add(FileRoot("aimodels", "AI models", Ai.dir(ctx).apply { mkdirs() }))

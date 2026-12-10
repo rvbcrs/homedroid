@@ -277,7 +277,11 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800, s
     return Buffer.from(`# ${file.name}\nHomedroid mock file. Uploads preserve their actual contents in memory.\n`);
   }
   function fileType(name) { return /\.(jpg|png)$/i.test(name) ? 'image/png' : /\.(mp4|webm)$/i.test(name) ? 'video/webm' : /\.wav$/i.test(name) ? 'audio/wav' : 'text/plain; charset=utf-8'; }
-  const visibleFileRoots = p => p.files.filter(root => p.apps.find(a => a.def.id === root.id)?.installed ?? true);
+  // An installed custom module shows its files folder; the root keeps its files while the module is removed.
+  const visibleFileRoots = p => {
+    for (const a of p.apps) if (a.installed && a.def.custom && !p.files.some(r => r.module === a.def.id)) p.files.push(F.customFileRoot(a.def));
+    return p.files.filter(root => p.apps.find(a => a.def.id === (root.module ?? root.id))?.installed ?? true);
+  };
   function filesRoute(p, s, method, b, raw, req, res, url) {
     const roots = visibleFileRoots(p);
     if (!s.length && method === 'GET') return send(res, roots.map(({tree, ...r}) => r));

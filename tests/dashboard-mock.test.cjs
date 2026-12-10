@@ -804,6 +804,7 @@ test('custom image modules: inspect, add, edit, delete', async t => {
   const card = (await f.request('modules')).data.apps.find(a => a.id === 'custom-uptimekuma');
   assert.equal(card.custom, true); assert.equal(card.image, 'louislam/uptime-kuma:1.23.16'); assert.equal(card.port, 3001);
   assert.equal(card.kind, 'app'); assert.equal(card.openable, true); assert.equal(card.installed, true);
+  assert.equal((await f.request('files')).data.find(r => r.id === 'customuptimekuma')?.label, 'Uptime Kuma');
   const second = await f.request('modules/custom', 'POST', {name: 'Uptime Kuma', image: 'louislam/uptime-kuma:1.23.16', port: 3002, web: false, command: null, volumes: null, env: null});
   assert.equal(second.data.id, 'custom-uptimekuma2');
   await f.waitFor('job', j => !j.running);

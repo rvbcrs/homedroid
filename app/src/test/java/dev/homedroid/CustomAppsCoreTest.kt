@@ -206,4 +206,15 @@ class CustomAppsCoreTest {
         assertEquals("command_bad", code { CustomAppsCore.fromRequest(def("commandLine" to "a \"b").apply { remove("command") }, "custom-kuma") })
         assertEquals("volume_bad", code { CustomAppsCore.fromRequest(def("volumes" to "/data"), "custom-kuma") })
     }
+    @Test fun fileRootIdFitsTheMcpPattern() {
+        assertEquals("customkuma", CustomAppsCore.fileRootId("custom-kuma"))
+        val longest = CustomAppsCore.fileRootId("custom-" + "a".repeat(32))
+        assertTrue(Regex("^[a-z0-9]{1,40}$").matches(longest))
+    }
+    @Test fun filesFolderHoldsEveryVolumeAndNothingElse() {
+        val a = CustomAppsCore.fromJson(def("volumes" to JSONArray(listOf("/config", "/data"))))
+        val app = Apps.parse(JSONArray().put(CustomAppsCore.toAppDefJson(a)).toString()).single()
+        assertEquals(CustomAppsCore.FILES_DIR, app.filesDir)
+        assertTrue(app.services.single().binds.all { it.first.startsWith("@data/${app.filesDir}/") })
+    }
 }

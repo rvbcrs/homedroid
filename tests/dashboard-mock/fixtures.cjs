@@ -84,6 +84,11 @@ function fileRoots(variant) {
   return variant === 'self' ? roots : roots.filter(root => root.id !== 'aimodels');
 }
 
+/** The files root of a custom module, as FileBrowser.roots adds it: CustomAppsCore.fileRootId names it, `module` ties it to the app. */
+function customFileRoot(def) {
+  return {id: def.id.replace(/[^a-z0-9]/g, ''), module: def.id, label: def.name, free: 98_311_221_248, total: 238_370_684_928, tree: d('')};
+}
+
 /** The node at [rel] in [root]'s tree, or null; with [parent], its folder and name instead. */
 function walk(root, rel, parent = false) {
   const parts = String(rel || '').split('/').filter(Boolean);
@@ -812,7 +817,7 @@ function macroLooks() {
 module.exports = {
   MACRO_ASSET_IDS, macroAssets, macroLooks,
   ASSETS, VERSION, CORE, AI_CATALOG, now, rand, pick, hex, clamp,
-  createPhone, createCluster, startJob, installLines, bump, halt, isStopping, walk, treeSize,
+  createPhone, createCluster, customFileRoot, startJob, installLines, bump, halt, isStopping, walk, treeSize,
   status, services, serviceList, daemon, modules, job, diagnostics, deploys, deployJson, settings, logs, tailscaleJson,
   minecraftServer, minecraftState, minecraftLoad, minecraftVersions, MINECRAFT_PRESETS, PAPER_VERSIONS, paperJavaForVersion,
   tailscaleServeRoutes, tailscaleRouteConflicts, saveAppRoutes, FUNNEL_PORTS,

@@ -248,6 +248,9 @@ object CustomAppsCore {
         }
     }
 
+    /** File-browser root id for module [id]: "custom-kuma" -> "customkuma". */
+    fun fileRootId(id: String) = id.filter { it in 'a'..'z' || it in '0'..'9' }
+
     /** The label of whatever already uses [port], or null. Callers leave the module being edited out of [taken]. */
     fun portConflict(port: Int, taken: Map<Int, String>): String? = taken[port]
 

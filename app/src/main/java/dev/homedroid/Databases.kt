@@ -147,7 +147,9 @@ class Databases(
             deploys.all().map { "srv/${it.id}" to Owner(it.name, listOf(it.service)) }
         val libraries = installed.filter { it.storagePath != null }.groupBy { it.storageKey.lowercase() }
             .mapValues { (_, g) -> listOf("" to Owner(g.joinToString { it.name }, g.flatMap { it.serviceNames })) }
-        return libraries + ("alpine" to inAlpine)
+        val files = installed.filter { it.filesDir != null }
+            .associate { CustomAppsCore.fileRootId(it.id) to listOf("" to Owner(it.name, it.serviceNames)) }
+        return libraries + files + ("alpine" to inAlpine)
     }
 
     private fun running(o: Owner) = o.services.any { name ->
