@@ -28,3 +28,5 @@ Mail and Wi-Fi repeater (`extras.cjs`): `/api/mail` follows the Stalwart module 
 `GET /api/diagnostics` (also under `/api/nodes/<id>/`) returns the synthetic plain-text report that Settings → Diagnostics copies or downloads: `text/plain` with a `Content-Disposition` attachment named `homedroid-diagnostics-<timestamp>.txt`, laid out like `DiagnosticsCore.format` (app, device, server, modules, job, then each service's last 60 log lines). It needs a login like every other `/api` route.
 
 `GET /api/modules/mosquitto/connection` returns synthetic broker credentials after installation. Module and overview polling show whether connection details are available and omit the credentials.
+
+`/api/modules/custom` simulates the container-image modules: `POST inspect` (fixtures keyed by image reference in `fixtures.cjs`, 400/422 codes), `POST` to add (installs through the module job), `GET <id>`, `POST <id>` to edit and `POST <id>/delete`. Errors carry `{error, code}` (`ref_floating`, `port_taken`, `busy`, `installed`, `not_found`, ...). Custom entries show up in `GET /api/modules` with `custom: true` and `image`. The full field validation stays in the JVM tests.

@@ -779,3 +779,70 @@ test('mock surfaces transient stopping state while a disabled service exits with
   assert.equal(reEnabled.enabled, true);
   assert.ok(['starting', 'running'].includes(reEnabled.state));
 });
+test('custom image modules: inspect, add, edit, delete', async t => {
+  const f = await fixture(t);
+  assert.equal((await f.request('modules/custom/inspect', 'POST', {image: 'nginx'})).data.code, 'ref_floating');
+  const noArch = await f.request('modules/custom/inspect', 'POST', {image: 'example/s390x-only:1'});
+  assert.equal(noArch.status, 422); assert.equal(noArch.data.code, 'no_arch');
+  assert.equal((await f.request('modules/custom/inspect', 'POST', {image: 'example/private:1'})).data.code, 'auth_required');
+  assert.deepEqual((await f.request('modules/custom/inspect', 'POST', {image: 'nginx:1.27'})).data.warnings, ['low_port', 'no_volumes']);
+  assert.deepEqual((await f.request('modules/custom/inspect', 'POST', {image: 'lscr.io/linuxserver/sonarr:4.0.0'})).data.warnings, ['init_entrypoint']);
+  const bare = (await f.request('modules/custom/inspect', 'POST', {image: 'example/tool:2'})).data;
+  assert.equal(bare.port, null); assert.deepEqual(bare.warnings, ['no_port', 'no_volumes']);
+  const seen = (await f.request('modules/custom/inspect', 'POST', {image: 'louislam/uptime-kuma:1.23.16'})).data;
+  assert.equal(seen.port, 3001); assert.deepEqual(seen.volumes, ['/app/data']); assert.deepEqual(seen.warnings, []);
+  assert.equal(seen.name, 'Uptime Kuma');
+
+  const taken = await f.request('modules/custom', 'POST', {name: 'X', image: 'a/b:1', port: 8096, web: true, volumes: [], env: {}, command: []});
+  assert.equal(taken.status, 409); assert.equal(taken.data.code, 'port_taken');
+  assert.equal((await f.request('modules/custom', 'POST', {name: 'X', image: 'a/b:latest', port: 9000})).data.code, 'ref_floating');
+  assert.equal((await f.request('modules')).data.apps.some(a => a.custom), false);
+
+  const made = await f.request('modules/custom', 'POST', {name: seen.name, image: seen.image, port: 3001, web: true, volumes: seen.volumes, env: {}, command: []});
+  assert.equal(made.data.id, 'custom-uptimekuma');
+  await f.waitFor('job', j => !j.running);
+  const card = (await f.request('modules')).data.apps.find(a => a.id === 'custom-uptimekuma');
+  assert.equal(card.custom, true); assert.equal(card.image, 'louislam/uptime-kuma:1.23.16'); assert.equal(card.port, 3001);
+  assert.equal(card.kind, 'app'); assert.equal(card.openable, true); assert.equal(card.installed, true);
+  const second = await f.request('modules/custom', 'POST', {name: 'Uptime Kuma', image: 'louislam/uptime-kuma:1.23.16', port: 3002, web: false, command: null, volumes: null, env: null});
+  assert.equal(second.data.id, 'custom-uptimekuma2');
+  await f.waitFor('job', j => !j.running);
+  const noWeb = (await f.request('modules')).data.apps.find(a => a.id === 'custom-uptimekuma2');
+  assert.equal(noWeb.openable, false);
+  assert.equal((await f.request('modules/custom/custom-uptimekuma2/delete', 'POST')).data.code, 'installed');
+  await f.request('modules/custom-uptimekuma2/remove', 'POST', {}); await f.waitFor('job', j => !j.running);
+  assert.equal((await f.request('modules/custom/custom-uptimekuma2/delete', 'POST')).data.ok, true);
+
+  const stored = (await f.request('modules/custom/custom-uptimekuma')).data;
+  assert.equal(stored.name, 'Uptime Kuma'); assert.equal(stored.commandLine, ''); assert.deepEqual(stored.command, []);
+  assert.equal((await f.request('modules/custom/custom-nope')).status, 404);
+  const same = await f.request('modules/custom/custom-uptimekuma', 'POST', {name: 'Kuma', image: seen.image, port: 3001, web: true, commandLine: 'node "server a.js" --x'});
+  assert.deepEqual(same.data, {ok: true, updating: false});
+  const edited = (await f.request('modules/custom/custom-uptimekuma')).data;
+  assert.deepEqual(edited.command, ['node', 'server a.js', '--x']); assert.equal(edited.name, 'Kuma');
+  assert.equal((await f.request('modules/custom/custom-uptimekuma', 'POST', {name: 'Kuma', image: seen.image, port: 8096})).data.code, 'port_taken');
+  const bumped = await f.request('modules/custom/custom-uptimekuma', 'POST', {name: 'Kuma', image: 'louislam/uptime-kuma:1.23.17', port: 3001, web: true});
+  assert.deepEqual(bumped.data, {ok: true, updating: true});
+  await f.waitFor('job', j => !j.running);
+  assert.equal((await f.request('modules')).data.apps.find(a => a.id === 'custom-uptimekuma').image, 'louislam/uptime-kuma:1.23.17');
+  assert.equal((await f.request('modules/custom/nope/delete', 'POST')).status, 404);
+
+  assert.equal((await f.request('modules/custom/custom-uptimekuma/delete', 'POST')).data.code, 'installed');
+  await f.request('modules/custom-uptimekuma/remove', 'POST', {}); await f.waitFor('job', j => !j.running);
+  assert.equal((await f.request('modules/custom/custom-uptimekuma/delete', 'POST')).data.ok, true);
+  assert.equal((await f.request('modules')).data.apps.some(a => a.id === 'custom-uptimekuma'), false);
+  assert.equal((await f.request('modules/custom/custom-uptimekuma')).status, 404);
+});
+test('custom image modules are refused while a job runs', async t => {
+  const f = await fixture(t);
+  const made = await f.request('modules/custom', 'POST', {name: 'Tool', image: 'example/tool:2', port: 9100, web: true});
+  assert.equal(made.status, 200); await f.waitFor('job', j => !j.running);
+  assert.equal((await f.request('modules/jellyfin/update', 'POST')).status, 200);
+  for (const [route, body] of [['modules/custom', {name: 'Other', image: 'example/other:1', port: 9101}], ['modules/custom/custom-tool', {name: 'Tool', image: 'example/tool:2', port: 9100}], ['modules/custom/custom-tool/delete', undefined]]) {
+    const r = await f.request(route, 'POST', body);
+    assert.equal(r.status, 409, route); assert.equal(r.data.code, 'busy', route);
+  }
+  await f.waitFor('job', j => !j.running);
+  const ids = (await f.request('modules')).data.apps.filter(a => a.custom).map(a => a.id);
+  assert.deepEqual(ids, ['custom-tool']);
+});

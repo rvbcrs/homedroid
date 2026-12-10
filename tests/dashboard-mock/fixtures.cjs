@@ -262,6 +262,53 @@ const installLines = title => { const name = String(title).replace(/^(Installing
   `Downloading ${name}…`, '  12% ━━━━━━━━━━━━━━━━━━', '  47% ━━━━━━━━━━━━━━━━━━', '  83% ━━━━━━━━━━━━━━━━━━', ' 100% ━━━━━━━━━━━━━━━━━━',
   'Unpacking', 'Writing configuration', `Starting ${name}`, 'Done']; };
 
+/** Images the custom-module inspect call knows, as Oci.inspect would read their manifest and config. */
+const CUSTOM_IMAGES = {
+  'louislam/uptime-kuma:1.23.16': {ports: [3001], volumes: ['/app/data'], env: {}, size: '≈ 180 MB', entrypoint: ['/usr/bin/dumb-init']},
+  'lscr.io/linuxserver/sonarr:4.0.0': {ports: [8989], volumes: ['/config'], env: {}, size: '≈ 140 MB', entrypoint: ['/init']},
+  'nginx:1.27': {ports: [80], volumes: [], env: {}, size: '≈ 70 MB', entrypoint: ['/docker-entrypoint.sh']},
+};
+const CUSTOM_REFUSALS = {
+  'example/private:1': [422, 'auth_required', 'The registry asks for a login; only public images can be added'],
+  'example/s390x-only:1': [422, 'no_arch', "This image has no version for this phone's CPU (arm64)"],
+};
+/** CustomAppsCore.checkRef, simplified: a reference that is a plain name needs a fixed tag or a digest. */
+function customRefCode(ref) {
+  if (!ref || ref.length > 255 || !/^[A-Za-z0-9][\w.\-\/:@]*$/.test(ref)) return 'ref_bad';
+  const name = ref.split('@')[0], tag = name.lastIndexOf(':') > name.lastIndexOf('/') ? name.slice(name.lastIndexOf(':') + 1) : '';
+  return !ref.includes('@') && (!tag || tag === 'latest') ? 'ref_floating' : null;
+}
+/** CustomAppsCore.suggestName: "ghcr.io/louislam/uptime-kuma:1.23.16" becomes "Uptime Kuma". */
+function customName(ref) {
+  const name = ref.split('@')[0], repo = name.lastIndexOf(':') > name.lastIndexOf('/') ? name.slice(0, name.lastIndexOf(':')) : name;
+  return repo.split('/').pop().split(/[-_.]/).filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join(' ').slice(0, 40).trim();
+}
+/** CustomAppsCore.splitCommand: whitespace separates, quotes group, a backslash escapes. */
+function splitCommand(line) {
+  const out = []; let cur = '', inToken = false, quote = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (c === '\\' && quote !== "'" && i + 1 < line.length) { cur += line[++i]; inToken = true; }
+    else if (quote) { if (c === quote) quote = null; else cur += c; }
+    else if (c === '"' || c === "'") { quote = c; inToken = true; }
+    else if (/\s/.test(c)) { if (inToken) { out.push(cur); cur = ''; inToken = false; } }
+    else { cur += c; inToken = true; }
+  }
+  if (quote) { const e = new Error('The start command is not valid; check its quotes'); e.code = 400; e.slug = 'command_bad'; throw e; }
+  if (inToken) out.push(cur);
+  return out;
+}
+/** CustomAppsCore.joinCommand: an argument with whitespace, a quote, a backslash or nothing at all is double-quoted. */
+const joinCommand = args => args.map(a => a && !/[\s"'\\]/.test(a) ? a : '"' + a.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"').join(' ');
+/** The inspect result for a pinned [ref], or {refusal: [status, code, message]}. */
+function inspectCustom(ref) {
+  const refusal = CUSTOM_REFUSALS[ref]; if (refusal) return {refusal};
+  const info = CUSTOM_IMAGES[ref] || {ports: [], volumes: [], env: {}, size: '≈ 50 MB', entrypoint: []};
+  const warnings = [...(info.ports.length ? [] : ['no_port']), ...(info.ports.length > 1 ? ['many_ports'] : []), ...(info.ports[0] < 1024 ? ['low_port'] : []),
+    ...(info.volumes.length ? [] : ['no_volumes']), ...(info.entrypoint[0] === '/init' ? ['init_entrypoint'] : [])];
+  return {image: ref, name: customName(ref), ports: info.ports, port: info.ports[0] ?? null, volumes: info.volumes, env: info.env, size: info.size, warnings};
+}
+
 /** Service [name] is mid-halt and still visible until [stoppingUntil] expires. */
 function isStopping(p, name) {
   const s = p.svc[name];
@@ -469,6 +516,7 @@ function modules(p) {
     const shared = def.storage?.shared ? p.apps.filter(x => x !== a && x.installed && x.def.storage?.shared === def.storage.shared).map(x => x.def.name) : [];
     const o = {id: def.id, name: def.name, description: def.description, port: def.port, openable: def.openable !== false, size: def.size || '', kind: 'app',
       installed: a.installed, enabled: a.enabled, hasConnection: a.installed && !!def.connection, storageLabel: def.storage?.label ?? null, storageDir: a.storageDir, sharedWith: shared};
+    if (def.custom) { o.custom = true; o.image = def.image; }
     o.setupNotice = a.installed && !!def.setupNotice && !a.setupNoticeDismissed;
     if (a.installed) o.update = a.update || {status: 'unknown', installedVersion: null, availableVersion: null, error: null, checkedAt: Math.floor(now() / 1000)};
     if (a.installed && a.enabled && def.authSetup && a.loginPending) {
@@ -770,4 +818,5 @@ module.exports = {
   tailscaleServeRoutes, tailscaleRouteConflicts, saveAppRoutes, FUNNEL_PORTS,
   aiJson, aiModels, aiAlias, routinesJson, nextRun, wolJson, batteryGuardJson, maskUrl, networkJson, cameraJson, cameraState, updateJson,
   frame, pcm, wav, crc32, serviceNames,
+  customRefCode, inspectCustom, splitCommand, joinCommand,
 };

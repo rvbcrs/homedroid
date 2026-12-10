@@ -195,6 +195,70 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800, s
       F.serviceNames(a.def).forEach(n => F.bump(p, n));
     });
   }
+  /** The five calls under modules/custom, as CustomModules.kt answers them. A custom module is an entry in p.apps with def.custom. */
+  function customRoute(p, s, method, b) {
+    const refuse = (status, slug, message) => { throw Object.assign(new Error(message), {code: status, slug}); };
+    const inspect = ref => {
+      const code = F.customRefCode(ref); if (code) refuse(400, code, code === 'ref_floating' ? 'Use a fixed version tag or a digest, not latest or no tag' : 'That is not an image reference like ghcr.io/org/app:1.2.3');
+      const info = F.inspectCustom(ref); if (info.refusal) refuse(...info.refusal);
+      return info;
+    };
+    const customs = () => p.apps.filter(a => a.def.custom);
+    const busy = () => { if (p.job.running) refuse(409, 'busy', 'Another install is running; try again when it finishes'); };
+    // The fields CustomAppsCore.fromRequest accepts, with the mock's share of the validation. null counts as empty.
+    const fields = (body, id) => {
+      const image = String(body.image ?? '').trim(), name = String(body.name ?? '').trim(), port = body.port ?? null;
+      const code = F.customRefCode(image); if (code) refuse(400, code, 'The image reference is not valid');
+      if (!name || name.length > 40) refuse(400, 'name_bad', 'Enter a name of up to 40 characters');
+      if (port !== null && !Number.isInteger(port)) refuse(400, 'port_bad', 'Enter a port between 1024 and 65535, or none');
+      if (port !== null && port < 1024) refuse(400, port > 0 ? 'port_low' : 'port_bad', 'Ports below 1024 are not supported');
+      if (port !== null && port > 65535) refuse(400, 'port_bad', 'Enter a port between 1024 and 65535, or none');
+      const command = body.command ?? (typeof body.commandLine === 'string' ? F.splitCommand(body.commandLine) : []);
+      if (port !== null) {
+        const owners = new Map([8800, 8801, 8080, 8090, p.sshPort].map(x => [x, 'Homedroid']));
+        for (const d of p.deploys) { owners.set(d.port, d.name); if (d.balanced) owners.set(d.balanced.port, d.name); }
+        for (const a of p.apps) if (a.def.id !== id && a.def.port > 0) owners.set(a.def.port, a.def.name);
+        for (const x of [8096, 8123, 2019, 2283, 5432, 6379, 8022, 8081, 8091]) if (!owners.has(x)) owners.set(x, 'Homedroid');
+        if (owners.has(port)) refuse(409, 'port_taken', `Port ${port} is already used by ${owners.get(port)}. Many apps can listen on another port when you set an environment variable.`);
+      }
+      return {id, name, image, port, web: body.web !== false, volumes: body.volumes ?? [], env: body.env ?? {}, command};
+    };
+    const defOf = (c, size) => ({...c, description: `Container image ${c.image}`, port: c.port ?? 0, openable: c.web, size, custom: true});
+    const one = id => customs().find(a => a.def.id === id) || refuse(404, 'not_found', `No custom module ${id}`);
+    if (method === 'POST' && s.length === 1 && s[0] === 'inspect') return inspect(String(b.image ?? '').trim());
+    if (method === 'POST' && s.length === 0) {
+      busy();
+      if (customs().length >= 32) refuse(409, 'too_many', 'You can add up to 32 custom modules');
+      const base = String(b.name ?? '').trim().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 32) || 'app';
+      let id = 'custom-' + base;
+      for (let n = 2; p.apps.some(a => a.def.id === id); n++) id = 'custom-' + base.slice(0, 32 - String(n).length) + n;
+      const c = fields(b, id), info = inspect(c.image);
+      p.apps.push({def: defOf(c, info.size), installed: false, enabled: true, loginPending: false, notice: null, storageDir: null, update: null});
+      moduleAction(p, id, 'install', {});
+      return {ok: true, id};
+    }
+    if (method === 'GET' && s.length === 1) {
+      const d = one(s[0]).def;
+      return {id: d.id, name: d.name, image: d.image, ...(d.port > 0 ? {port: d.port} : {}), web: d.web, volumes: d.volumes, env: d.env, command: d.command, size: d.size, commandLine: F.joinCommand(d.command)};
+    }
+    if (method === 'POST' && s.length === 1) {
+      busy();
+      const a = one(s[0]), c = fields(b, s[0]), changed = c.image !== a.def.image;
+      const size = changed ? inspect(c.image).size : a.def.size;
+      a.def = defOf(c, size);
+      const updating = changed && a.installed;
+      if (updating) moduleAction(p, s[0], 'update', {});
+      return {ok: true, updating};
+    }
+    if (method === 'POST' && s.length === 2 && s[1] === 'delete') {
+      busy();
+      const a = one(s[0]);
+      if (a.installed) refuse(409, 'installed', `Remove ${a.def.name} before deleting it`);
+      p.apps = p.apps.filter(x => x !== a);
+      return ok;
+    }
+    fail(404, 'no such endpoint');
+  }
   function parent(root, rel, create = false) {
     const parts = rel.split('/').filter(Boolean), name = parts.pop(); let dir = root.tree;
     if (!name || [...parts, name].some(x => x === '.' || x === '..')) fail(403, 'Invalid path');
@@ -524,6 +588,7 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800, s
       }, lines);
       return send(res, {ok: true, ids: targets.map(a => a.def.id)});
     }
+    if (s[0] === 'modules' && s[1] === 'custom') return send(res, customRoute(p, s.slice(2), method, b));
     // The Paper server's settings and version picker, matching Dashboard.kt.
     if (s[0] === 'modules' && s[1] === 'minecraft' && s[2] === 'server' && (method === 'GET' || method === 'POST')) {
       need(p.apps.find(a => a.def.id === 'minecraft' && a.installed), 'Minecraft is not installed');
