@@ -19,6 +19,10 @@ const TAB_PATHS = ['overview', 'modules', 'deploys', 'mail', 'files', 'databases
   'domains', 'request-logs', 'ddns', 'firewall', 'repeater', 'camera', 'cameras', 'cluster', 'desktop', 'battery', 'ai', 'ssh', 'settings'];
 const isTabPath = pathname => TAB_PATHS.includes(pathname.replace(/\/$/, '').slice(1));
 const fail = (code, message) => { throw Object.assign(new Error(message), {code}); };
+// Ports a custom module may not use, as the phone lists them: CustomAppsCore.BUILTIN_INTERNAL_PORTS
+// (owner 'builtin') and the Homedroid ports CustomModules.kt passes (owner 'homedroid').
+const CUSTOM_BUILTIN_PORTS = [3306, 5095, 5432, 6379, 6380];
+const CUSTOM_HOMEDROID_PORTS = [2019, 2283, 5432, 6379, 8022, 8080, 8081, 8090, 8091, 8096, 8123, 8800, 8801];
 const need = (value, message = 'Not found') => value || fail(404, message);
 const ok = {ok: true};
 function send(res, data, code = 200, headers = {}) {
@@ -197,7 +201,7 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800, s
   }
   /** The five calls under modules/custom, as CustomModules.kt answers them. A custom module is an entry in p.apps with def.custom. */
   function customRoute(p, s, method, b) {
-    const refuse = (status, slug, message) => { throw Object.assign(new Error(message), {code: status, slug}); };
+    const refuse = (status, slug, message, extra) => { throw Object.assign(new Error(message), {code: status, slug, extra}); };
     const inspect = ref => {
       const code = F.customRefCode(ref); if (code) refuse(400, code, code === 'ref_floating' ? 'Use a fixed version tag or a digest, not latest or no tag' : 'That is not an image reference like ghcr.io/org/app:1.2.3');
       const info = F.inspectCustom(ref); if (info.refusal) refuse(...info.refusal);
@@ -215,11 +219,16 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800, s
       if (port !== null && port > 65535) refuse(400, 'port_bad', 'Enter a port between 1024 and 65535, or none');
       const command = body.command ?? (typeof body.commandLine === 'string' ? F.splitCommand(body.commandLine) : []);
       if (port !== null) {
-        const owners = new Map([8800, 8801, 8080, 8090, p.sshPort].map(x => [x, 'Homedroid']));
-        for (const d of p.deploys) { owners.set(d.port, d.name); if (d.balanced) owners.set(d.balanced.port, d.name); }
-        for (const a of p.apps) if (a.def.id !== id && a.def.port > 0) owners.set(a.def.port, a.def.name);
-        for (const x of [8096, 8123, 2019, 2283, 5432, 6379, 8022, 8081, 8091]) if (!owners.has(x)) owners.set(x, 'Homedroid');
-        if (owners.has(port)) refuse(409, 'port_taken', `Port ${port} is already used by ${owners.get(port)}. Many apps can listen on another port when you set an environment variable.`);
+        // As CustomAppsCore.takenPorts: built-in module, deployment and custom module names first, then
+        // the owner codes the page translates. The phone's bind probe (owner 'phone') is not simulated.
+        const owners = new Map(), add = (x, owner) => { if (!owners.has(x)) owners.set(x, owner); };
+        for (const a of p.apps) if (!a.def.custom && a.def.port > 0) add(a.def.port, a.def.name);
+        for (const d of p.deploys) { add(d.port, d.name); if (d.balanced) add(d.balanced.port, d.name); }
+        for (const a of p.apps) if (a.def.custom && a.def.id !== id && a.def.port > 0) add(a.def.port, a.def.name);
+        for (const x of CUSTOM_BUILTIN_PORTS) add(x, 'builtin');
+        for (const x of [...CUSTOM_HOMEDROID_PORTS, p.sshPort]) add(x, 'homedroid');
+        const owner = owners.get(port), who = {builtin: 'a built-in module', homedroid: 'Homedroid'}[owner] || owner;
+        if (owner) refuse(409, 'port_taken', `Port ${port} is already used by ${who}. Many apps can listen on another port when you set an environment variable.`, {port, owner});
       }
       return {id, name, image, port, web: port !== null && body.web === true, volumes: body.volumes ?? [], env: body.env ?? {}, command};
     };
@@ -848,7 +857,7 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800, s
   function unknown(req, res) { log(`[dashboard-mock] Unhandled ${req.method} ${req.url}`); send(res, {error: 'No such mock endpoint'}, 404); }
   const server = http.createServer((req, res) => route(req, res).catch(e => {
     if (!e.code || typeof e.code !== 'number') log(e.stack);
-    if (!res.headersSent) send(res, {error: e.message || 'Mock server error', ...(e.slug ? {code: e.slug} : {})}, typeof e.code === 'number' ? e.code : 500,
+    if (!res.headersSent) send(res, {error: e.message || 'Mock server error', ...(e.slug ? {code: e.slug} : {}), ...e.extra}, typeof e.code === 'number' ? e.code : 500,
       req.url.startsWith(S.API) ? S.NO_STORE : undefined);
     else res.end();
   }));

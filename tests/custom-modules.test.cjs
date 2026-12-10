@@ -71,7 +71,7 @@ function load(overrides = {}) {
   return {...ctx.__M, calls, toasts, refreshes, asked, form, elements, rows, dialog, errorBox, primary};
 }
 const submit = form => form.onsubmit({preventDefault() {}, submitter: {value: 'ok'}});
-const refusal = (code, message, status = 422) => Object.assign(new Error(message), {code, status, data: {error: message, code}});
+const refusal = (code, message, status = 422, extra = {}) => Object.assign(new Error(message), {code, status, data: {error: message, code, ...extra}});
 
 test('catalogues have the same keys in every language', () => {
   const {customModuleCopy} = load();
@@ -114,6 +114,36 @@ test('a missing module and a missing image read differently', () => {
   const en = customModuleCopy.en;
   assert.equal(customErrorText(refusal('not_found', 'No custom module custom-x', 404), en), en.errGone);
   assert.equal(customErrorText(refusal('not_found', 'The registry has no such image or version', 422), en), en.errNotFound);
+});
+test('a refused port names the port and who holds it, in the page language', () => {
+  const {customErrorText, customModuleCopy} = load();
+  const taken = (owner, port) => refusal('port_taken', `Port ${port} is already used by someone.`, 409, {port, owner});
+  for (const l of ['en', 'pt-BR', 'ar']) {
+    const copy = customModuleCopy[l];
+    const named = customErrorText(taken('Uptime Kuma', 3001), copy);
+    assert.ok(named.includes('3001') && named.includes('Uptime Kuma'), `${l}: ${named}`);
+    const coded = customErrorText(taken('builtin', 5432), copy);
+    assert.ok(coded.includes('5432') && coded.includes(copy.ownerBuiltin), `${l}: ${coded}`);
+    assert.doesNotMatch(coded, /builtin|\{/, l);
+  }
+  const en = customModuleCopy.en;
+  assert.ok(customErrorText(taken('homedroid', 8800), en).includes(`8800 is already used by ${en.ownerHomedroid}`));
+  assert.ok(customErrorText(taken('phone', 9000), en).includes(`9000 is already used by ${en.ownerPhone}`));
+  // A module name is user data: shown as it is, never looked up as a code.
+  assert.ok(customErrorText(taken('constructor', 3001), en).includes('by constructor.'));
+  // Without the fields (an older phone), the phone's own text.
+  assert.equal(customErrorText(refusal('port_taken', 'Port 3001 is already used by X.', 409), en), 'Port 3001 is already used by X.');
+});
+test('Add and install shows the port and its owner, escaped, under the form', async () => {
+  const t = load({api: p => { if (p === 'modules/custom/inspect') return KUMA; throw refusal('port_taken', 'Port 3001 is already used by <b>Blog</b>.', 409, {port: 3001, owner: '<b>Blog</b>'}); }});
+  await t.customModuleDialog();
+  t.elements.image.value = KUMA.image;
+  await submit(t.form);
+  Object.assign(t.elements, {modName: {value: 'Kuma'}, image: {value: KUMA.image}, port: {value: '3001'}, web: {checked: true}, commandLine: {value: ''}});
+  await submit(t.form);
+  assert.ok(t.dialog.open);
+  assert.ok(t.errorBox.innerHTML.includes('3001') && t.errorBox.innerHTML.includes('&lt;b&gt;Blog&lt;/b&gt;'), t.errorBox.innerHTML);
+  assert.doesNotMatch(t.errorBox.innerHTML, /<b>/);
 });
 test('the low-port copy says it is not supported yet and points to an environment variable', () => {
   const {customModuleCopy} = load();

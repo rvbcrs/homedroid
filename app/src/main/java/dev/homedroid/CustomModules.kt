@@ -134,16 +134,20 @@ class CustomModules(
         Response.ok()
     }
 
-    /** A refusal when [app]'s port belongs to something else, or null. [probe] also tries to bind it. */
+    /**
+     * A refusal when [app]'s port belongs to something else, or null. [probe] also tries to bind it.
+     * The refusal carries the `port` and its `owner`: a module or deployment name, or an owner code
+     * of [CustomAppsCore] that the dashboard translates.
+     */
     private fun portRefusal(app: CustomApp, list: List<CustomApp>, exceptId: String?, probe: Boolean): Response? {
         val port = CustomAppsCore.effectivePort(app.port ?: return null)
         val builtin = apps.catalog.filter { !it.custom && it.port > 0 }.associate { it.port to it.name }
         val deployPorts = deploys.all().flatMap { d -> listOfNotNull(d.port to d.name, d.balance?.let { it.port to d.name }) }.toMap()
         val taken = CustomAppsCore.takenPorts(builtin, deployPorts, Deploys.RESERVED_PORTS + cfg.sshPort, list, exceptId)
         val owner = CustomAppsCore.portConflict(port, taken)
-            ?: "another app on this phone".takeIf { probe && !Dashboard.portFree(port) }
+            ?: CustomAppsCore.OWNER_PHONE.takeIf { probe && !Dashboard.portFree(port) }
             ?: return null
-        return error(409, "port_taken", "Port $port is already used by $owner. Many apps can listen on another port when you set an environment variable.")
+        return error(409, "port_taken", CustomAppsCore.portTakenText(port, owner)) { put("port", port).put("owner", owner) }
     }
 
     private fun oci() = Oci(Oci.archFor(paths.libDir))
@@ -152,8 +156,9 @@ class CustomModules(
 
     private fun CustomApp.withSize(size: String) = CustomApp(id, name, image, port, web, volumes, env, command, size)
 
-    private fun error(status: Int, code: String, message: String) =
-        Response.json(JSONObject().put("error", message).put("code", code), status)
+    /** A refusal with English [message], the [code] the dashboard translates, and any [extra] fields. */
+    private fun error(status: Int, code: String, message: String, extra: JSONObject.() -> Unit = {}) =
+        Response.json(JSONObject().put("error", message).put("code", code).apply(extra), status)
 
     private fun busy() = error(409, "busy", "Another install is running; try again when it finishes")
 

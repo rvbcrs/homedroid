@@ -74,7 +74,7 @@ class CustomAppsCoreTest {
         assertEquals("command_bad", code { CustomAppsCore.splitCommand("""sh -c "oops""") })
     }
     @Test fun portConflictNamesTheOwner() {
-        val taken = mapOf(3000 to "AdGuard Home", 5432 to "a built-in module")
+        val taken = mapOf(3000 to "AdGuard Home", 5432 to "builtin")
         assertEquals("AdGuard Home", CustomAppsCore.portConflict(3000, taken))
         assertNull(CustomAppsCore.portConflict(3001, taken))
     }
@@ -164,7 +164,7 @@ class CustomAppsCoreTest {
             builtin = mapOf(3000 to "AdGuard Home"), deploys = mapOf(4000 to "blog"),
             reserved = setOf(8800), custom = listOf(kuma), exceptId = null)
         assertEquals("AdGuard Home", taken[3000]); assertEquals("blog", taken[4000])
-        assertEquals("Homedroid", taken[8800]); assertEquals("a built-in module", taken[5432])
+        assertEquals("homedroid", taken[8800]); assertEquals("builtin", taken[5432])
         assertEquals("Uptime Kuma", taken[3001])
         assertNull(CustomAppsCore.takenPorts(emptyMap(), emptyMap(), emptySet(), listOf(kuma), exceptId = "custom-kuma")[3001])
     }
@@ -184,10 +184,22 @@ class CustomAppsCoreTest {
         val taken = CustomAppsCore.takenPorts(
             builtin = mapOf(2283 to "Immich"), deploys = mapOf(9000 to "blog"),
             reserved = setOf(2283, 5432, 8022), custom = emptyList(), exceptId = null)
-        assertEquals("Immich", taken[2283]); assertEquals("a built-in module", taken[5432])
-        assertEquals("Homedroid", taken[8022]); assertEquals("blog", taken[9000])
+        assertEquals("Immich", taken[2283]); assertEquals("builtin", taken[5432])
+        assertEquals("homedroid", taken[8022]); assertEquals("blog", taken[9000])
         val other = CustomApp("custom-other", "Other", "a/b:1", null, false, emptyList(), emptyMap(), emptyList(), "")
         assertFalse("Other" in CustomAppsCore.takenPorts(emptyMap(), emptyMap(), emptySet(), listOf(other), null).values)
+    }
+    @Test fun theOwnerCodesAreWhatTheDashboardTranslates() {
+        assertEquals("builtin", CustomAppsCore.OWNER_BUILTIN)
+        assertEquals("homedroid", CustomAppsCore.OWNER_HOMEDROID)
+        assertEquals("phone", CustomAppsCore.OWNER_PHONE)
+    }
+    @Test fun portTakenTextNamesTheOwnerInEnglish() {
+        val hint = " Many apps can listen on another port when you set an environment variable."
+        assertEquals("Port 3001 is already used by Uptime Kuma.$hint", CustomAppsCore.portTakenText(3001, "Uptime Kuma"))
+        assertEquals("Port 5432 is already used by a built-in module.$hint", CustomAppsCore.portTakenText(5432, "builtin"))
+        assertEquals("Port 8800 is already used by Homedroid.$hint", CustomAppsCore.portTakenText(8800, "homedroid"))
+        assertEquals("Port 9000 is already used by another app on this phone.$hint", CustomAppsCore.portTakenText(9000, "phone"))
     }
     @Test fun requestBodiesTreatNullAsEmptyAndSplitTheCommandLine() {
         val nulls = CustomAppsCore.fromRequest(def("id" to "custom-ignored", "volumes" to JSONObject.NULL,

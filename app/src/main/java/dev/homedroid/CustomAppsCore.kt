@@ -251,13 +251,33 @@ object CustomAppsCore {
     /** File-browser root id for module [id]: "custom-kuma" -> "customkuma". */
     fun fileRootId(id: String) = id.filter { it in 'a'..'z' || it in '0'..'9' }
 
-    /** The label of whatever already uses [port], or null. Callers leave the module being edited out of [taken]. */
+    /**
+     * Owners of a taken port that have no name of their own: an internal port of a built-in module,
+     * a port of Homedroid itself, and a port the bind probe found in use by another app on the
+     * phone. The dashboard translates them; any other owner is a module or deployment name.
+     */
+    const val OWNER_BUILTIN = "builtin"
+    const val OWNER_HOMEDROID = "homedroid"
+    const val OWNER_PHONE = "phone"
+
+    /** The owner of whatever already uses [port], or null. Callers leave the module being edited out of [taken]. */
     fun portConflict(port: Int, taken: Map<Int, String>): String? = taken[port]
 
+    /** The English refusal for a taken [port], naming its [owner] (a name or an `OWNER_` code). */
+    fun portTakenText(port: Int, owner: String): String {
+        val who = when (owner) {
+            OWNER_BUILTIN -> "a built-in module"
+            OWNER_HOMEDROID -> "Homedroid"
+            OWNER_PHONE -> "another app on this phone"
+            else -> owner
+        }
+        return "Port $port is already used by $who. Many apps can listen on another port when you set an environment variable."
+    }
+
     /**
-     * Every port a custom module may not use, labelled with its owner. A port with several owners
-     * keeps the most specific label: built-in module names, deployments and custom modules before
-     * "a built-in module" and "Homedroid". [exceptId] (the module being edited) is left out.
+     * Every port a custom module may not use, with its owner. A port with several owners keeps the
+     * most specific one: built-in module names, deployments and custom modules before
+     * [OWNER_BUILTIN] and [OWNER_HOMEDROID]. [exceptId] (the module being edited) is left out.
      */
     fun takenPorts(
         builtin: Map<Int, String>, deploys: Map<Int, String>, reserved: Set<Int>,
@@ -268,8 +288,8 @@ object CustomAppsCore {
         builtin.forEach { (port, name) -> add(port, name) }
         deploys.forEach { (port, name) -> add(port, name) }
         custom.filter { it.id != exceptId }.forEach { c -> c.port?.let { add(effectivePort(it), c.name) } }
-        BUILTIN_INTERNAL_PORTS.forEach { add(it, "a built-in module") }
-        reserved.forEach { add(it, "Homedroid") }
+        BUILTIN_INTERNAL_PORTS.forEach { add(it, OWNER_BUILTIN) }
+        reserved.forEach { add(it, OWNER_HOMEDROID) }
         return out
     }
 

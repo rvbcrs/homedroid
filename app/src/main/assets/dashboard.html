@@ -3469,7 +3469,8 @@ const customModuleCopy = {
     errName: 'Enter a name of up to 40 characters.',
     errPort: 'Enter a port between 1024 and 65535, or leave it empty.',
     errPortLow: 'Homedroid cannot run apps on ports below 1024 yet. Many images let you change the port with an environment variable.',
-    errPortTaken: 'Another app or module on this phone already uses this port. Many apps can listen on another port when you set an environment variable.',
+    errPortTaken: 'Port {port} is already used by {owner}. Many apps can listen on another port when you set an environment variable.',
+    ownerBuiltin: 'a built-in module', ownerHomedroid: 'Homedroid', ownerPhone: 'another app on this phone',
     errVolume: 'Data folders must be absolute paths like /data, each with its own name.',
     errEnv: 'Check the variables: names use letters, digits and _ and do not start with a digit.',
     errCommand: 'The start command is not valid. Check its quotes.',
@@ -3515,7 +3516,8 @@ const customModuleCopy = {
     errName: 'Informe um nome de até 40 caracteres.',
     errPort: 'Informe uma porta entre 1024 e 65535 ou deixe em branco.',
     errPortLow: 'O Homedroid ainda não consegue executar apps em portas abaixo de 1024. Muitas imagens permitem trocar a porta com uma variável de ambiente.',
-    errPortTaken: 'Outro app ou módulo deste celular já usa esta porta. Muitos apps podem escutar em outra porta quando você define uma variável de ambiente.',
+    errPortTaken: 'A porta {port} já está em uso ({owner}). Muitos apps podem escutar em outra porta quando você define uma variável de ambiente.',
+    ownerBuiltin: 'um módulo integrado', ownerHomedroid: 'Homedroid', ownerPhone: 'outro app neste celular',
     errVolume: 'As pastas de dados precisam ser caminhos absolutos como /data, cada uma com um nome próprio.',
     errEnv: 'Confira as variáveis: os nomes usam letras, dígitos e _ e não começam com dígito.',
     errCommand: 'O comando de inicialização não é válido. Confira as aspas.',
@@ -3561,7 +3563,8 @@ const customModuleCopy = {
     errName: 'أدخل اسمًا لا يتجاوز 40 حرفًا.',
     errPort: 'أدخل منفذًا بين 1024 و65535، أو اتركه فارغًا.',
     errPortLow: 'لا يستطيع Homedroid بعدُ تشغيل التطبيقات على منافذ أقل من 1024. تتيح صور كثيرة تغيير المنفذ عبر متغير بيئة.',
-    errPortTaken: 'يستخدم تطبيق أو وحدة أخرى على هذا الهاتف هذا المنفذ بالفعل. يمكن لتطبيقات كثيرة الاستماع على منفذ آخر عند ضبط متغير بيئة.',
+    errPortTaken: 'المنفذ {port} مستخدم بالفعل من قِبل {owner}. يمكن لتطبيقات كثيرة الاستماع على منفذ آخر عند ضبط متغير بيئة.',
+    ownerBuiltin: 'وحدة مدمجة', ownerHomedroid: 'Homedroid', ownerPhone: 'تطبيق آخر على هذا الهاتف',
     errVolume: 'يجب أن تكون مجلدات البيانات مسارات مطلقة مثل /data، ولكل منها اسم خاص بها.',
     errEnv: 'راجع المتغيرات: تتكون الأسماء من أحرف وأرقام و_ ولا تبدأ برقم.',
     errCommand: 'أمر التشغيل غير صالح. تحقّق من علامات الاقتباس.',
@@ -3578,6 +3581,8 @@ const CUSTOM_ERRORS = {ref_bad: 'errRefBad', ref_floating: 'errRefFloating', no_
   name_bad: 'errName', port_bad: 'errPort', port_low: 'errPortLow', port_taken: 'errPortTaken', volume_bad: 'errVolume',
   env_bad: 'errEnv', command_bad: 'errCommand', too_many: 'errTooMany', busy: 'errBusy', installed: 'errInstalled',
   size_bad: 'errSize', id_bad: 'errId', delete_failed: 'errDeleteFailed'};
+/** Who holds a refused port when it is not a module or deployment name (CustomAppsCore.OWNER_*). */
+const CUSTOM_PORT_OWNERS = {builtin: 'ownerBuiltin', homedroid: 'ownerHomedroid', phone: 'ownerPhone'};
 const CUSTOM_WARNINGS = {no_port: 'warnNoPort', many_ports: 'warnManyPorts', low_port: 'warnLowPort',
   no_volumes: 'warnNoVolumes', init_entrypoint: 'warnInit'};
 const customFill = (text, values = {}) => String(text).replace(/\{(\w+)\}/g, (m, k) => k in values ? String(values[k]) : m);
@@ -3585,7 +3590,12 @@ const customFill = (text, values = {}) => String(text).replace(/\{(\w+)\}/g, (m,
 function customErrorText(e, copy) {
   // not_found is a module that is gone (404) or, from an image check, an image the registry lacks.
   const key = e?.code === 'not_found' && e.status === 404 ? 'errGone' : CUSTOM_ERRORS[e?.code];
-  return key && copy[key] ? copy[key] : e?.message || String(e);
+  if (!key || !copy[key]) return e?.message || String(e);
+  if (e.code !== 'port_taken') return copy[key];
+  // A taken port names its owner: a module or deployment name as it is, or a code translated here.
+  const {port, owner} = e.data || {};
+  if (port == null || !owner) return e.message || String(e);
+  return customFill(copy[key], {port, owner: Object.hasOwn(CUSTOM_PORT_OWNERS, owner) ? copy[CUSTOM_PORT_OWNERS[owner]] : owner});
 }
 const customVolumeRow = (path, copy) => `<div class="row" data-row data-custom-volume>
           <input class="mono" dir="ltr" value="${esc(path)}" placeholder="/data" aria-label="${esc(copy.volumeLabel)}" style="flex:1;min-width:0" spellcheck="false" autocomplete="off">
