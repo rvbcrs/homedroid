@@ -425,6 +425,10 @@ should come before the code that depends on it:
    port.
 3. MariaDB and Valkey recipes on non-default ports.
 
+Note, 2026-12-10: none of the three checks has run yet. For check 1, the implementation took
+the documented fallback: custom modules refuse ports below 1024 (`port_low`), so no `-p` remapping
+is used. The emulator run of the plan's Task 9 Step 4 has not been done either.
+
 ## Order of work
 
 1. Single image without database: storage, `CustomAppsCore`, catalog merge, inspect, API,

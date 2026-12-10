@@ -555,6 +555,16 @@ deployment has a Pipelines tab with run history and per-step timings.
 [Deploy hooks, archive uploads and pipeline examples](docs/guides/deploy-hooks.md).
 Load balancing has emulator verification, not verification across two physical phones.
 
+## Your own container images
+
+If an app is not in the catalog but ships as a container image, add it from **Modules → Add
+image** in the dashboard. Enter an image with a fixed version tag, check it, review the port,
+data folders and environment variables, and install. Its data folders show up in **Files**,
+and editing the tag updates it. Only public images work, ports below 1024 are not supported
+yet, and some images (distroless images, `/init` entrypoints, anything that needs real root)
+cannot run. A custom module can read other modules' data, so add only images you trust.
+See the [custom image guide](docs/guides/custom-images.md).
+
 ## Local AI, MCP and databases
 
 **Local AI:** install llama.cpp and a GGUF model on a 64-bit phone. Benchmark CPU and GPU to
