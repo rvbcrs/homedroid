@@ -8,7 +8,7 @@ fi
 while [ $# -gt 0 ]; do
   case "$1" in
     --) shift; break ;;
-    --reuid|--regid|--ruid|--euid|--rgid|--egid|--groups|--inh-caps|--ambient-caps|--bounding-set|--securebits|--pdeathsig|--selinux-label|--apparmor-profile|--landlock-access|--landlock-rule) shift 2 ;;
+    --reuid|--regid|--ruid|--euid|--rgid|--egid|--groups|--inh-caps|--ambient-caps|--bounding-set|--securebits|--pdeathsig|--selinux-label|--apparmor-profile|--landlock-access|--landlock-rule) shift 2 || exit 1 ;;
     -*) shift ;;
     *) break ;;
   esac

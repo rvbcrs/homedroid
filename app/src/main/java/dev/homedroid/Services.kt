@@ -4,6 +4,8 @@ import android.content.Context
 import java.io.File
 
 object Services {
+    private const val TAG = "Homedroid"
+
     private const val WAIT_FOR_DIR =
         "[ -d \"\$1\" ] && [ -w \"\$1\" ] || " +
             "{ echo \"Storage \$1 is not available (card or drive removed?)\"; exit 1; }; shift; exec \"\$@\""
@@ -16,16 +18,17 @@ object Services {
         if (dir == null) command else listOf("/system/bin/sh", "-c", WAIT_FOR_DIR, "sh", dir) + command
 
     /**
-     * One process of a multi-service app, in its image's rootfs or in Alpine. An app with
-     * [AppDef.hosts] (a compose module) gets that file, kept in its data folder, as `/etc/hosts`.
+     * One process of a multi-service app, in its image's rootfs or in Alpine, or null when it has
+     * nothing to run. An app with [AppDef.hosts] (a compose module) gets that file, kept in its
+     * data folder, as `/etc/hosts`.
      */
     private fun serviceSpec(
         app: AppDef, svc: ServiceDef, apps: Apps, alpine: Alpine, p: Paths, storageDir: String?,
         procEnv: Map<String, String>,
-    ): Spec {
+    ): Spec? {
         val rootfs = svc.image?.let { apps.imageDir(app, it) } ?: alpine.root
         val image = svc.image?.let { ImageConfig.read(rootfs) }
-        val argv = ServicesCore.argv(svc, image)
+        val argv = ServicesCore.argvOrNull(app.id, svc, image) { android.util.Log.w(TAG, it) } ?: return null
         val secret = if (svc.env.values.any { "{{secret}}" in it }) apps.secret(app) else ""
         val env = svc.env.mapValues { it.value.replace("{{secret}}", secret) }
         // Before the service's own binds, so one of them onto /etc/hosts still wins (proot keeps the last).
@@ -95,13 +98,17 @@ object Services {
             val procEnv = alpine.processEnv()
             val apps = Apps(ctx, p)
             for (app in apps.installed().filterNot { c.isDisabled(it.id) || it.id in skipAppIds }) {
-                val dir = app.storagePath?.let { c.storageDir(app) }
-                if (app.services.isEmpty()) {
-                    val binds = if (dir != null) listOf(dir to app.storagePath!!) else emptyList()
-                    add(Spec(app.id, waitFor(dir, alpine.command(app.run, app.env, binds)), procEnv))
-                } else {
-                    for (svc in app.services) add(serviceSpec(app, svc, apps, alpine, p, dir, procEnv))
+                // One app that cannot be built (say, its hosts file cannot be written) never stops the others.
+                val specs = ServicesCore.specsOrFailure(app.serviceNames, { android.util.Log.w(TAG, "${app.id} not started: $it") }) {
+                    val dir = app.storagePath?.let { c.storageDir(app) }
+                    if (app.services.isEmpty()) {
+                        val binds = if (dir != null) listOf(dir to app.storagePath!!) else emptyList()
+                        listOf(Spec(app.id, waitFor(dir, alpine.command(app.run, app.env, binds)), procEnv))
+                    } else {
+                        app.services.mapNotNull { serviceSpec(app, it, apps, alpine, p, dir, procEnv) }
+                    }
                 }
+                addAll(specs)
             }
         }
     }

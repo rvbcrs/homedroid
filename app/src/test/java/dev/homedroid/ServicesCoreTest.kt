@@ -1,12 +1,16 @@
 package dev.homedroid
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
 
 class ServicesCoreTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -25,8 +29,9 @@ class ServicesCoreTest {
         workdir: String? = null,
         wrap: List<String> = emptyList(),
         image: String? = "main",
+        name: String = "web",
     ) = ServiceDef(
-        name = "web", image = image, run = run, args = args, env = emptyMap(), binds = emptyList(),
+        name = name, image = image, run = run, args = args, env = emptyMap(), binds = emptyList(),
         sysvipc = false, cmd = cmd, workdir = workdir, wrap = wrap,
     )
 
@@ -102,5 +107,81 @@ class ServicesCoreTest {
         assertEquals("b\n", f.readText())
         assertNotEquals(1_000_000L, f.lastModified())
         assertEquals(listOf("hosts"), File(data, ".compose").list()!!.toList())   // no temp file left
+    }
+
+    @Test fun aHostsFileTheGuestTurnedIntoAFolderFailsWithoutLeavingAnything() {
+        val data = tmp.newFolder("appdata", "custom-blog")
+        val dir = File(data, ".compose/hosts").apply { mkdirs() }
+        File(dir, "x").writeText("guest")
+        assertThrows(IOException::class.java) { ServicesCore.writeHosts(data, "a\n") }
+        assertEquals("guest", File(dir, "x").readText())
+        assertEquals(listOf("hosts"), File(data, ".compose").list()!!.toList())   // no temp file left
+    }
+
+    @Test fun aHostsFileTheGuestTurnedIntoALinkIsReplacedNeverFollowed() {
+        val outside = tmp.newFile("host-file").apply { writeText("a\n") }   // even with the same content
+        val data = tmp.newFolder("appdata", "custom-blog")
+        File(data, ".compose").mkdirs()
+        Files.createSymbolicLink(File(data, ".compose/hosts").toPath(), outside.toPath())
+        val f = ServicesCore.writeHosts(data, "a\n")
+        assertFalse(Files.isSymbolicLink(f.toPath()))
+        assertEquals("a\n", f.readText())
+        assertEquals("a\n", outside.readText())
+    }
+
+    private val good = listOf(Spec("custom-a-web", listOf("proot", "a")))
+
+    @Test fun anAppWhoseSpecsBuildKeepsThem() =
+        assertEquals(good, ServicesCore.specsOrFailure(listOf("custom-a-web")) { good })
+
+    @Test fun oneAppThatCannotBeBuiltNeverRemovesTheOthers() {
+        val logged = ArrayList<String>()
+        val apps = listOf("custom-a" to false, "custom-b" to true, "custom-c" to false)
+        val specs = apps.flatMap { (id, broken) ->
+            ServicesCore.specsOrFailure(listOf("$id-web", "$id-db"), { e -> logged += "$id: ${e.message}" }) {
+                if (broken) throw IOException("No space left on device")
+                listOf(Spec("$id-web", listOf("proot", id)), Spec("$id-db", listOf("proot", id)))
+            }
+        }
+        assertEquals(listOf("custom-a-web", "custom-a-db", "custom-b-web", "custom-b-db", "custom-c-web", "custom-c-db"), specs.map { it.name })
+        assertEquals(listOf("proot", "custom-a"), specs[0].command)
+        assertEquals(listOf("proot", "custom-c"), specs[5].command)
+        assertEquals(listOf("custom-b: No space left on device"), logged)
+    }
+
+    /** The broken app's services stay in the list, so its card shows the failure and its log the reason. */
+    @Test fun aBrokenAppsServicesPrintWhyAndExit() {
+        val specs = ServicesCore.specsOrFailure(listOf("custom-b-web"), {}) { throw IllegalArgumentException("guest port mapped twice: 80") }
+        val s = specs.single()
+        assertEquals("custom-b-web", s.name)
+        assertEquals("/system/bin/sh", s.command.first())
+        // The same failure gives the same Spec, so a reconcile leaves the failing service alone.
+        assertEquals(s, ServicesCore.specsOrFailure(listOf("custom-b-web"), {}) { throw IllegalArgumentException("guest port mapped twice: 80") }.single())
+        val p = ProcessBuilder(listOf("/bin/sh") + s.command.drop(1)).redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText()
+        assertEquals(1, p.waitFor())
+        assertEquals("Homedroid could not start this module: guest port mapped twice: 80\n", out)
+    }
+
+    /** Launched, an empty argv would leave proot a bare `env -i K=V...`: the environment, secrets included, in the log. */
+    @Test fun aServiceWithNothingToRunIsLeftOutAndNamedWithoutItsEnvironment() {
+        val bare = ImageConfig(emptyList(), listOf("nginx"), emptyMap(), "/")
+        val web = ServiceDef(
+            name = "web", image = "web", run = null, args = emptyList(), env = mapOf("DB_PASSWORD" to "s3cret-value"),
+            binds = emptyList(), sysvipc = false, cmd = emptyList(),   // compose `command: []`, image without ENTRYPOINT
+        )
+        val db = svc(run = listOf("/usr/local/bin/docker-entrypoint.sh", "postgres"), name = "db")
+        val logged = ArrayList<String>()
+        val launched = listOf(web, db).mapNotNull { s -> ServicesCore.argvOrNull("custom-blog", s, bare) { logged += it }?.let { s.name to it } }
+        assertEquals(listOf("db" to listOf("/usr/local/bin/docker-entrypoint.sh", "postgres")), launched)
+        assertEquals(listOf("custom-blog/web: nothing to run (empty entrypoint and command)"), logged)
+        assertFalse(logged.single().contains("s3cret"))
+        assertFalse(logged.single().contains("DB_PASSWORD"))
+    }
+
+    @Test fun aServiceWithSomethingToRunLogsNothing() {
+        val logged = ArrayList<String>()
+        assertEquals(listOf("/entry.sh", "serve", "--port", "80"), ServicesCore.argvOrNull("custom-blog", svc(), image) { logged += it })
+        assertEquals(emptyList<String>(), logged)
     }
 }

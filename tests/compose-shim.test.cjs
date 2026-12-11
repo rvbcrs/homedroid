@@ -2,7 +2,7 @@
 // The setpriv shim Homedroid writes into pulled custom and compose images (Oci.writeShims): it
 // uses the image's own setpriv when that works under proot, else strips the privilege options.
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -54,5 +54,15 @@ test('the shim strips the options itself when the image setpriv fails the probe'
     assert.equal(run(setpriv, ['--reuid', '1000', '--inh-caps=-all', 'echo', 'hi']), 'hi\n');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the shim exits instead of spinning when an option lacks its value', () => {
+  // dash stops on the failed `shift 2`; bash --posix and busybox ash return 1 without shifting.
+  const shells = [['sh'], ...(fs.existsSync('/bin/bash') ? [['/bin/bash', '--posix']] : [])];
+  for (const [shell, ...flags] of shells) {
+    const r = spawnSync(shell, [...flags, SHIM, '--reuid'], { encoding: 'utf8', timeout: 3000 });
+    assert.equal(r.error, undefined, `${shell} ${flags.join(' ')}: ${r.error && r.error.code}`);
+    assert.notEqual(r.status, 0, `${shell} ${flags.join(' ')} exited 0`);
   }
 });
