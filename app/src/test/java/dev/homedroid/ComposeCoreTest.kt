@@ -892,11 +892,13 @@ class ComposeCoreTest {
     }
 
     @Test fun adaptationsAssetParses() {
-        assertEquals(listOf("postgres", "mariadb", "redis"), adaptations.map { it.family })
+        assertEquals(listOf("postgres", "mariadb", "redis", "gitea"), adaptations.map { it.family })
         for (a in adaptations) for (repo in a.repos) {
             assertEquals(repo, ComposeCore.repository(repo))
-            assertTrue(repo, '.' in repo.substringBefore('/') && repo.count { it == '/' } >= 2)
+            // Written with the registry, as repository() gives it (docker.gitea.com/gitea has one path part).
+            assertTrue(repo, '.' in repo.substringBefore('/') && '/' in repo)
         }
+        assertTrue(adaptations.filter { it.family != "gitea" }.all { it.database && it.env.isEmpty() })
         val pg = adaptations[0]
         assertTrue(pg.sysvipc)
         assertEquals(listOf("-c", "dynamic_shared_memory_type=mmap"), pg.args)
@@ -915,6 +917,68 @@ class ComposeCoreTest {
         assertEquals(listOf("docker.io/library/redis", "docker.io/valkey/valkey"), redis.repos)
         assertEquals(listOf("docker.io/library/postgres", "docker.io/library/redis", "ghcr.io/x/y", "localhost:5000/a"),
             listOf("postgres:16", "docker.io/redis@sha256:${"c".repeat(64)}", "ghcr.io/x/y:1", "localhost:5000/a").map(ComposeCore::repository))
+    }
+
+    @Test fun adaptationEnv() {
+        val list = ComposeCore.parseAdaptations(
+            """[{"family": "x", "repos": ["docker.io/library/x"], "env": {"B": "2", "A": "1"}},
+                {"family": "y", "repos": ["docker.io/library/y"]}]""",
+        )
+        assertEquals(listOf("A" to "1", "B" to "2"), list[0].env.toList())
+        assertEquals(emptyMap<String, String>(), list[1].env)
+        assertTrue(list.all { it.database })
+        // Not a map of variable names to strings: the asset is refused.
+        for (bad in listOf("""{"B": 2}""", """{"": "x"}""", """{"A=B": "x"}""", """{"1A": "x"}""", "[]", "null")) {
+            assertThrows(bad, Exception::class.java) {
+                ComposeCore.parseAdaptations("""[{"family": "x", "repos": ["docker.io/library/x"], "env": $bad}]""")
+            }
+        }
+        // Under the compose file's env: its value wins; the adaptation's names come first, sorted.
+        val p = project("services:\n  x:\n    image: x:1\n    environment:\n      D: user\n      B: mine\n")
+        assertEquals(listOf("A" to "1", "B" to "mine", "D" to "user"), ComposeCore.serviceEnv(p.svc("x"), list).toList())
+        val e = ComposeCore.toAppDefJson(composeApp(p), p, list).service("x").getJSONObject("env")
+        assertEquals(mapOf("A" to "1", "B" to "mine", "D" to "user"), e.keys().asSequence().associateWith(e::getString))
+        assertEquals(ComposeCore.toAppDefJson(composeApp(p), p, list).toString(), ComposeCore.toAppDefJson(composeApp(p), p, list).toString())
+        // A skipped adaptation (the entrypoint is overridden) adds no env; neither does an unknown image.
+        val q = project("services:\n  x:\n    image: x:1\n    entrypoint: [run]\n    environment:\n      C: user\n")
+        assertEquals(mapOf("C" to "user"), ComposeCore.serviceEnv(q.svc("x"), list))
+        assertEquals(mapOf("C" to "user"), ComposeCore.serviceEnv(web("environment:\n  C: user").svc(), list))
+    }
+
+    @Test fun giteaGitConfig() {
+        // proot's --link2symlink turns git's link() into a symlink into receive-pack's quarantine, which
+        // is deleted after the push: every pushed object dangles ("bad pack"). Gitea writes [git.config]
+        // into the gitconfig its git commands use, so objects are renamed into place instead.
+        val key = "GITEA__git_0X2E_config__core_0X2E_createObject"
+        val gitea = adaptations.single { it.family == "gitea" }
+        assertEquals(mapOf(key to "rename"), gitea.env)
+        assertFalse(gitea.sysvipc || gitea.cache || gitea.database)
+        assertTrue(gitea.args.isEmpty() && gitea.wrap.isEmpty())
+        for (image in listOf(
+            "gitea/gitea:1.24", "docker.io/gitea/gitea:1.24-rootless", "docker.gitea.com/gitea:28.4.0",
+            "codeberg.org/forgejo/forgejo:18", "codeberg.org/forgejo/forgejo:18-rootless", "data.forgejo.org/forgejo/forgejo:18",
+        )) {
+            val p = project("services:\n  server:\n    image: $image\n")
+            assertEquals(image, "gitea", ComposeCore.adaptationFor(p.svc("server"), adaptations)?.family)
+            translate(p).service("server").let { s ->
+                assertEquals(image, "rename", s.getJSONObject("env").getString(key))
+                assertFalse(s.getBoolean("sysvipc"))
+                assertEquals(emptyList<String>(), s.getJSONArray("args").strings())
+                assertEquals(emptyList<String>(), s.getJSONArray("wrap").strings())
+            }
+            // No report line of its own: the service is only marked adapted.
+            assertTrue(image, adaptLines(p).isEmpty())
+        }
+        // Gitea is not a database: following latest gets no db_latest line.
+        for (image in listOf("gitea/gitea:latest", "gitea/gitea")) {
+            assertTrue(image, adaptLines(project("services:\n  server:\n    image: $image\n")).isEmpty())
+        }
+        // The compose file's own value wins.
+        val own = project("services:\n  server:\n    image: gitea/gitea:1\n    environment:\n      $key: link\n      USER_UID: \"1000\"\n")
+        assertEquals(mapOf(key to "link", "USER_UID" to "1000"), ComposeCore.serviceEnv(own.svc("server"), adaptations))
+        // Other images from those registries are not Gitea.
+        assertNull(ComposeCore.adaptationFor(project("services:\n  r:\n    image: codeberg.org/forgejo/runner:6\n").svc("r"), adaptations))
+        assertNull(ComposeCore.adaptationFor(project("services:\n  r:\n    image: docker.gitea.com/act_runner:0.2\n").svc("r"), adaptations))
     }
 
     @Test fun sizeLabels() {

@@ -50,5 +50,18 @@
     "args": [],
     "wrap": [],
     "cache": true
+  },
+  {
+    "family": "gitea",
+    "repos": [
+      "docker.io/gitea/gitea",
+      "docker.gitea.com/gitea",
+      "codeberg.org/forgejo/forgejo",
+      "data.forgejo.org/forgejo/forgejo"
+    ],
+    "database": false,
+    "env": {
+      "GITEA__git_0X2E_config__core_0X2E_createObject": "rename"
+    }
   }
 ]

@@ -913,12 +913,17 @@ object ComposeCore {
      * a service whose image repository is in [repos] (fully qualified, as [repository] gives it)
      * and whose entrypoint the compose file leaves alone: [sysvipc] is set, [args] are appended
      * to the command, and [wrap] runs in front of the image's entrypoint and command. [cache]
-     * marks a cache (Redis, Valkey) that gets a warning when it runs without a password.
+     * marks a cache (Redis, Valkey) that gets a warning when it runs without a password. [env] is
+     * set under the compose file's own environment ([serviceEnv]). [database] is false for a
+     * family that is not a database or a cache (Gitea), so the database warnings skip it.
      */
     class Adaptation(
         val family: String, val repos: List<String>, val sysvipc: Boolean, val args: List<String>,
-        val wrap: List<String>, val cache: Boolean,
+        val wrap: List<String>, val cache: Boolean, val env: Map<String, String> = emptyMap(),
+        val database: Boolean = true,
     )
+
+    private val ENV_NAME = Regex("[A-Za-z_][A-Za-z0-9_]*")
 
     /** Reads the asset: a JSON array of objects with [Adaptation]'s fields. Throws on malformed input. */
     fun parseAdaptations(json: String): List<Adaptation> {
@@ -929,10 +934,27 @@ object ComposeCore {
             val family = o.getString("family")
             val repos = strings(o.getJSONArray("repos"))
             require(family.isNotEmpty() && repos.isNotEmpty()) { "adaptation $i: family and repos are required" }
+            val env = java.util.TreeMap<String, String>()   // by name: JSON objects keep no order on every platform
+            if (o.has("env")) {
+                val e = o.get("env") as? JSONObject ?: throw IllegalArgumentException("adaptation $i: env is not an object")
+                for (name in e.keys()) {
+                    val value = e.get(name)
+                    require(ENV_NAME.matches(name) && value is String) { "adaptation $i: env $name is not a name with a string value" }
+                    env[name] = value
+                }
+            }
             Adaptation(family, repos, o.optBoolean("sysvipc"), strings(o.optJSONArray("args")),
-                strings(o.optJSONArray("wrap")), o.optBoolean("cache"))
+                strings(o.optJSONArray("wrap")), o.optBoolean("cache"), env, o.optBoolean("database", true))
         }
     }
+
+    /**
+     * [service]'s environment with its adaptation's [Adaptation.env] under it: the compose file's
+     * value wins. The adaptation's names come first, sorted, then the file's in its own order, so
+     * the proot command (and with it the daemon's Spec) is the same on every translation.
+     */
+    fun serviceEnv(service: Service, adaptations: List<Adaptation>): Map<String, String> =
+        LinkedHashMap(adaptationFor(service, adaptations)?.env.orEmpty()).apply { putAll(service.env) }
 
     /**
      * The repository of an image reference with its registry, normalized the way [Oci] resolves
@@ -972,10 +994,10 @@ object ComposeCore {
     /**
      * Warnings for services with a known image, on the service's line: `adapt_skipped` when the
      * entrypoint is overridden; `cache_no_password` for a cache with neither `--requirepass` in its
-     * entrypoint or command nor an env key containing PASSWORD; `db_latest` when it follows
-     * `latest` or no tag (a new major version cannot read the old data folder); `db_trust` when
-     * the PostgreSQL adaptation keeps loopback trust because the compose file asks for it, so any
-     * app on the phone can connect without a password.
+     * entrypoint or command nor an env key containing PASSWORD; `db_latest` when a database or
+     * cache follows `latest` or no tag (a new major version cannot read the old data folder);
+     * `db_trust` when the PostgreSQL adaptation keeps loopback trust because the compose file asks
+     * for it, so any app on the phone can connect without a password.
      */
     fun adaptationLines(project: Project, adaptations: List<Adaptation>): List<Line> {
         val out = ArrayList<Line>()
@@ -986,7 +1008,7 @@ object ComposeCore {
             if (a.cache && (s.entrypoint.orEmpty() + s.command.orEmpty()).none { "--requirepass" in it } &&
                 s.env.keys.none { it.contains("PASSWORD", ignoreCase = true) }
             ) warn("cache_no_password")
-            if (followed(s.image) && tagOf(s.image).let { it == null || it == "latest" }) warn("db_latest")
+            if (a.database && followed(s.image) && tagOf(s.image).let { it == null || it == "latest" }) warn("db_latest")
             if (s.entrypoint == null && a.family == FAMILY_POSTGRES && s.env[POSTGRES_AUTH] == "trust") warn("db_trust")
         }
         return out
@@ -1048,7 +1070,7 @@ object ComposeCore {
                 if (s.entrypoint != null) put("run", JSONArray(s.entrypoint + s.command.orEmpty()))
                 else if (s.command != null) put("cmd", JSONArray(s.command))
                 s.workdir?.let { put("workdir", it) }
-                put("env", JSONObject().also { e -> s.env.forEach { (k, v) -> e.put(k, v) } })
+                put("env", JSONObject().also { e -> serviceEnv(s, adaptations).forEach { (k, v) -> e.put(k, v) } })
                 put("binds", JSONArray(s.binds.map { JSONArray(listOf(it.host, it.guest)) }))
                 put("sysvipc", a?.sysvipc ?: false)
                 put("args", JSONArray(a?.args.orEmpty()))
