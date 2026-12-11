@@ -740,6 +740,125 @@ Short emulator checks before the code that depends on them:
 4. **Acceptance.** Immich's upstream compose file and example `.env` install and work; then
    Gitea with Postgres, and Vaultwarden.
 
+   Note, 2026-12-11: run on the emulator only (Pixel 6 Pro AVD, Android 13, arm64, kernel
+   5.15.41, 4 GB RAM). The data partition was grown to 14 GB for the run, which reset the
+   emulator's user data, so Homedroid was installed fresh. The build was the debug APK of
+   `a83d625`; the acceptance run changed no product code. The upstream files were fetched at
+   run time and not committed. Every step went through the dashboard API with the dashboard
+   password, apart from the dashboard step named under Vaultwarden.
+   - **Sibling module.** The built-in Mosquitto (Alpine under proot) ran through the whole
+     run. Its proot and `mosquitto` kept PIDs 6377 and 6379 through every check, install,
+     restart, edit, remove and delete below.
+   - **Daemon stdin (R6).** The built-in daemons have `/dev/null` as stdin: Caddy, sshd,
+     Mosquitto's proot and `mosquitto`. After about 30 minutes, SSH, web hosting and
+     Mosquitto were still running with 0 restarts.
+   - **Uptime Kuma**, from the upstream `compose.yaml` (`louislam/uptime-kuma:2`).
+     - Check: no refusals. The tag was pinned and followed. `3001:3001` kept 3001; `restart`
+       got an info line.
+     - The first install failed with `── failed: timeout` after the 416 MB layer. The
+       emulator measured about 14 MB/s while the retry ran, and the retry installed. The
+       job printed `/usr/bin/setpriv: shim installed (the image's own is tried first)`.
+     - The UI answered on 3001. The first-run setup (SQLite, an admin account) worked, and
+       an HTTP monitor reported Up.
+     - After disable and enable, the admin login and the monitor were still there.
+     - Edit, with Wi-Fi and mobile data off: `TZ` was added under `environment`. Check took
+       0.19 s and returned the same pin and port. Save answered `updating: false` and
+       started no job. `.homedroid-image-meta.json` kept its inode and mtime. Only Kuma got
+       a new PID, and its environment had the new `TZ`.
+     - Before **Check for updates** ran, the update status was `unknown`. After it, the
+       status was `current`.
+     - Remove, then Delete: the image folder and `appdata/custom-uptimekuma` were gone.
+     - **Bug, not fixed here.** Each stop of this module (disable, edit, remove) left the old
+       `uptime-kuma` process alive: PPID 1, `TracerPid: 0`, 2 threads, about 170 MB RSS
+       each. Its log ends at `[DB] INFO: Closing the database`. Two such processes were
+       still alive more than 20 minutes later; a third exited after a few minutes. The probable
+       cause: `dumb-init` starts the app in its own session, so the Supervisor's group
+       SIGKILL after the 3 s `GRACE_MS` does not reach it. That SIGKILL also kills proot
+       before `--kill-on-exit` can act, so the tracee is detached and keeps running outside
+       proot. The leftovers could not be killed from `run-as`; only a force-stop of
+       Homedroid removes them. Image modules that use `dumb-init` (Uptime Kuma 1.23) are
+       probably affected too; not checked.
+   - **Uptime Kuma 1.x**, from the upstream 1.23.X `docker/docker-compose.yml`
+     (`louislam/uptime-kuma:1`, Debian 10, util-linux 2.33.1). The shim was installed. The
+     module started with the image's own entrypoint and no command override. It logged
+     `Starting application with user 0 group 0` and `Listening on 3001` and answered HTTP
+     302. Its log had no `setpriv` line. Removed and deleted.
+   - **Vaultwarden**, from the wiki's minimal compose (`vaultwarden/server:latest`,
+     `11001:80`).
+     - Check: no refusals; guest port 80 went to the real port 11001.
+     - Rocket logged `launched from http://0.0.0.0:11001`, and `/alive` answered 200.
+       Nothing listened on port 80.
+     - The web vault refused to register an account: `Insecure URL not allowed. All URLs
+       must use HTTPS.` This is upstream behaviour without HTTPS. An account was registered
+       through the API instead (`register/send-verification-email`, then `register/finish`),
+       and a password login returned a token.
+     - After disable and enable, the login still worked.
+     - Dashboard step, in the phone's own control panel (the in-app WebView): the card
+       showed the Custom badge, `compose · 1 service`, Port 11001 and Up to date. **Edit**
+       opened the stored texts. With Wi-Fi and mobile data off, `SIGNUPS_ALLOWED` was changed
+       to `"false"` and **Check** was run. The report rendered `pinned sha256:4fe17f415f90…`
+       and `Port 80 is reachable on 11001.`, and the button said **Save**. Save started no
+       job, and the image metadata was unchanged. Vaultwarden got a new PID with
+       `SIGNUPS_ALLOWED=false`, and the login still worked.
+     - Removed and deleted.
+   - **Gitea with PostgreSQL**, from the PostgreSQL example on docs.gitea.com (`gitea:28.4.0`,
+     `postgres:18`).
+     - Check: no refusals.
+       - `222:22` became 21000, a warning with owner `low` (below 1024).
+       - `3000:3000` became 21001, a warning with owner `AdGuard Home`.
+       - The database's 5432 got 20000 on loopback.
+       - The `/etc/localtime` and `/etc/timezone` binds were skipped with info lines.
+       - The suggested Open button port was 22, the lowest published guest port; 3000 was
+         picked instead.
+     - Install: PostgreSQL ran adapted (`--sysvipc`, `-c dynamic_shared_memory_type=mmap`,
+       the wrap). The server ran `s6-svscan`, `gitea web` and `sshd`.
+     - The hosts file held `127.0.0.1 server gitea db`. Gitea's installer, prefilled with
+       `db:5432`, created its tables, and an admin account was registered.
+     - **Port map**, checked by hand in Homedroid's app context (its own sshd), in a second
+       proot with the module's map:
+       - `psql -h db -p 5432` returned `inet_server_port()` 20000. Without a password it got
+         `fe_sendauth: no password supplied`.
+       - Outside the map, `127.0.0.1:5432` was refused and `127.0.0.1:20000` answered.
+       - `10.0.2.15:20000` was refused. `10.0.2.15:21000` and `10.0.2.15:21001` answered.
+         Port 3000 was refused on both addresses.
+     - **Shim.** The image's own `setpriv` is util-linux 2.41.5. Through the shim,
+       `setpriv --reuid=999 --regid=999 --clear-groups id -u` printed 999, so the real
+       `setpriv` was used.
+     - After disable and enable, the account and an empty repository were still there.
+     - Edit, offline: `TZ` was added to the server service only. Check took 0.05 s with the
+       same pins and ports, and Save answered `updating: false`.
+       - Only the server restarted: `s6-svscan` went from PID 10113 to 10422, and
+         `gitea web` from 10124 to 10431.
+       - PostgreSQL kept PID 10114, and Mosquitto kept its PIDs.
+       - No job ran, and both image metadata files were unchanged.
+     - Removed and deleted. No process was left behind.
+     - **Not working:** `git push` over HTTP was refused with `remote rejected (bad pack)`.
+       Creating a repository with a first commit failed with `unpack should have generated
+       <sha>, but I can't find it!`. The cause was not isolated; git's object quarantine
+       under proot `--link2symlink` is the first suspect.
+   - **Immich: not run on the emulator (owner decision); check on a phone.**
+     - Only Check ran, with the v3.4.2 release `docker-compose.yml` and `example.env`: no
+       refusals, ≈ 822 MB in total.
+     - The services ran in this order: `immich-machine-learning`, `redis`, `database`,
+       `immich-server`. `redis` and `database` were marked adapted.
+     - Ports: 2283 became 21000 (`port_replaced`, owner Immich). The database's 5432 got
+       20000 on loopback, and Valkey's 6379 got 20001 on loopback.
+     - Warning: `cache_no_password` on `redis`.
+     - Info lines: `container_name`, `restart` and `healthcheck` on every service, `shm_size`
+       on the database, and the skipped `/etc/localtime` bind on the server.
+     - The two digest references were kept, and the two `v3` tags were pinned and followed.
+   - **Report wording (minor).**
+     - `container_name` gets the info line `container_name is ignored.`, although the name
+       does resolve as a host name.
+     - Valkey is marked "adapted for Android", although its family changes nothing.
+   - **Not checked:**
+     - the tailnet half, because Task 11 is pending and Tailscale was not signed in;
+     - the Files page listing a compose module (only the folders on disk were checked);
+     - an update after a followed tag moved;
+     - the `tini` path, which needs Immich's Valkey;
+     - the armeabi-v7a and x86_64 builds;
+     - a physical phone.
+
 ## Order of work
 
 1. The four checks above (the port map patch is the riskiest part).

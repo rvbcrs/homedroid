@@ -12,6 +12,9 @@ work this way: see [What often does not run](#what-often-does-not-run).
 Only public images can be added. Pick an image that has a version for your phone's CPU
 (arm64 on most phones).
 
+If the app ships as a `docker-compose.yml` with a database or a cache, add the whole project
+instead: see [Add a docker-compose project as a module](compose-modules.md).
+
 ## Add an image
 
 1. Open **Modules** in the web dashboard and select **Add image**.
@@ -115,6 +118,10 @@ usually fail:
   **Advanced** that runs the app directly sometimes works.
 - **Images that need real root, extra capabilities, device access or mounts of their own.**
   Docker options such as `--privileged`, `--cap-add` and `--device` have no equivalent.
+  Images that only drop root with `setpriv`, such as Uptime Kuma 1.23, do start, with no start
+  command. After each pull Homedroid tests the image's own `setpriv`. If the test fails in the
+  sandbox, Homedroid puts a small replacement in front of it that runs the program as the
+  current user.
 - **Two modules that want the same port.** See [Ports](#ports).
 
 If a module installs but does not start, open its log from the **Services** list on the
@@ -128,8 +135,8 @@ images from authors you trust, and pin a version you have looked at.
 
 ## Limits of this version
 
-- No database or cache helper yet. If the app needs PostgreSQL, MariaDB or Valkey, run it
-  from the catalog or another way and enter its address in an environment variable.
+- One image per module. If the app needs PostgreSQL, MariaDB or Valkey beside it, add its
+  compose project instead: see [the compose guide](compose-modules.md).
 - A custom module stays on the phone where you added it. It cannot be moved to another phone
   in a cluster or exported, and the dashboard hides those actions.
 - No private registries. Only public images work; a registry that asks for a login is refused.

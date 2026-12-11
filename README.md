@@ -565,6 +565,14 @@ yet, and some images (distroless images, `/init` entrypoints, anything that need
 cannot run. A custom module can read other modules' data, so add only images you trust.
 See the [custom image guide](docs/guides/custom-images.md).
 
+For an app that ships a `docker-compose.yml`, use the **Compose** tab of the same dialog. Paste
+the compose file and its `.env`, check it and install: its services become one module. Homedroid
+pins each image tag to a digest, adapts PostgreSQL and MariaDB images for Android and maps
+ports, so a project's database can use 5432 while another module uses 5432 too. A published port
+the phone cannot use gets a replacement port; unpublished ports stay on the phone's loopback.
+The report names every line Homedroid ignores or refuses, such as `build:` or the Docker socket.
+See the [compose guide](docs/guides/compose-modules.md).
+
 ## Local AI, MCP and databases
 
 **Local AI:** install llama.cpp and a GGUF model on a 64-bit phone. Benchmark CPU and GPU to
