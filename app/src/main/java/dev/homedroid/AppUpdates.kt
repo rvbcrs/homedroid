@@ -11,13 +11,17 @@ import java.util.concurrent.ConcurrentHashMap
  * Resolves update status for installed catalog apps without blocking dashboard polling.
  *
  * Pinned apps (`oci`, `stamp`) and `manual` apps are evaluated locally in memory; online apps
- * (`apk`, `pypi`) are checked asynchronously and cached for [CHECK_EVERY_MS].
+ * (`apk`, `pypi`, and `oci` apps with followed tags) are checked asynchronously and cached for
+ * [CHECK_EVERY_MS]. A followed tag is current only when the installed images match their pins
+ * (offline) and the tag still points at the pin (the cached online result).
  */
 object AppUpdates {
     private const val CHECK_EVERY_MS = 6 * 3600_000L
     private val ONLINE_KINDS = setOf("apk", "pypi")
 
     private val onlineCache = ConcurrentHashMap<String, AppUpdatesCore.UpdateInfo>()
+    /** App id to written reference to the pinned reference its tag points to now, for followed tags that moved. */
+    private val availableCache = ConcurrentHashMap<String, Map<String, String>>()
     @Volatile var checking = false; private set
     @Volatile private var lastNetworkCheckMs = 0L
     @Volatile private var mediaStackTargets: Map<Pair<String, String>, AppUpdatesCore.MediaStackTarget>? = null
@@ -30,7 +34,8 @@ object AppUpdates {
             "manual" -> AppUpdatesCore.UpdateInfo(AppUpdatesCore.STATUS_UNKNOWN, checkedAt = nowSec)
             "oci" -> {
                 val refs = app.images.keys.associateWith { key -> Oci.installedRef(apps.imageDir(app, key)) }
-                AppUpdatesCore.checkOci(app.images, refs, nowSec)
+                val offline = AppUpdatesCore.checkOci(app.images, refs, nowSec)
+                if (follows(app)) AppUpdatesCore.combineFollow(offline, onlineCache[app.id], checking) else offline
             }
             "stamp" -> stampStatus(ctx, alpine, app, spec, nowSec)
             "apk" -> onlineCache[app.id] ?: AppUpdatesCore.UpdateInfo(
@@ -48,19 +53,24 @@ object AppUpdates {
     fun eligibleApps(ctx: Context, apps: Apps, alpine: Alpine): List<AppDef> =
         apps.installed().filter { statusFor(ctx, apps, alpine, it)?.eligible == true }
 
+    /** Written reference to the new pinned reference, for each followed tag of [appId] that moved; empty when none. */
+    fun availablePins(appId: String): Map<String, String> = availableCache[appId].orEmpty()
+
+    private fun follows(app: AppDef) = app.update.kind == "oci" && app.update.follow.isNotEmpty()
+
     fun invalidate(appId: String? = null) {
         synchronized(this) {
-            if (appId == null) onlineCache.clear() else onlineCache.remove(appId)
+            if (appId == null) { onlineCache.clear(); availableCache.clear() } else { onlineCache.remove(appId); availableCache.remove(appId) }
             lastNetworkCheckMs = 0L
         }
     }
 
-    /** Starts a background check for installed `apk` and `pypi` apps if due or [force]d; never blocks. */
+    /** Starts a background check for installed `apk`, `pypi` and followed-tag apps if due or [force]d; never blocks. */
     fun maybeCheckAsync(ctx: Context, force: Boolean = false): Boolean {
         val appCtx = ctx.applicationContext
         val paths = Paths(appCtx)
         val apps = Apps(appCtx, paths)
-        val onlineInstalled = apps.installed().filter { it.update.kind in ONLINE_KINDS }
+        val onlineInstalled = apps.installed().filter { it.update.kind in ONLINE_KINDS || follows(it) }
         if (onlineInstalled.isEmpty() || Jobs.running) return false
 
         val previous = HashMap<String, AppUpdatesCore.UpdateInfo?>()
@@ -215,6 +225,29 @@ object AppUpdates {
                         checkedAt = nowSec,
                     )
                 }
+            }
+        }
+
+        val followed = installed.filter(::follows)
+        if (followed.isNotEmpty()) {
+            val oci = Oci(Oci.archFor(paths.libDir))
+            for ((i, app) in followed.withIndex()) {
+                if (Jobs.running) {
+                    restore(followed.drop(i))
+                    break
+                }
+                // A tag that cannot be read (offline, rate limited, gone) is unknown, never a guess.
+                val resolved = LinkedHashMap<String, String?>()
+                for ((key, written) in app.update.follow) {
+                    resolved[key] = try { oci.resolve(written, 15_000) } catch (_: Oci.InspectError) { null }
+                }
+                if (Jobs.running) {   // an update may have moved the pins meanwhile: the answer would be stale
+                    restore(followed.drop(i))
+                    break
+                }
+                val pinned = app.update.follow.keys.mapNotNull { key -> app.images[key]?.let { key to it } }.toMap()
+                availableCache[app.id] = AppUpdatesCore.movedPins(pinned, app.update.follow, resolved)
+                onlineCache[app.id] = AppUpdatesCore.checkFollow(pinned, resolved, nowSec)
             }
         }
         return completed

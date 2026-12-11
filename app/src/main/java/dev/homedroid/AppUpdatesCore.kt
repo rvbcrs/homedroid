@@ -108,6 +108,46 @@ object AppUpdatesCore {
         return UpdateInfo(STATUS_CURRENT, avail, avail, checkedAt = nowSec)
     }
 
+    /**
+     * The online half of an `oci` check for followed tags. [pinned] and [resolved] are keyed by
+     * image key: the reference each image is pinned to, and the one its written tag points to now
+     * (null when it could not be read). `outdated` when any tag moved, whatever else failed;
+     * `current` only when every pin was compared and equal; `unknown` otherwise, also when
+     * nothing is followed.
+     */
+    fun checkFollow(pinned: Map<String, String>, resolved: Map<String, String?>, nowSec: Long = 0L): UpdateInfo {
+        if (pinned.isEmpty()) return UpdateInfo(STATUS_UNKNOWN, checkedAt = nowSec)
+        val moved = pinned.keys.firstOrNull { k -> resolved[k]?.let { it != pinned.getValue(k) } == true }
+        if (moved != null) {
+            return UpdateInfo(STATUS_OUTDATED, shortImageVersion(pinned.getValue(moved)), shortImageVersion(resolved.getValue(moved)!!), checkedAt = nowSec)
+        }
+        val primary = if ("server" in pinned) "server" else pinned.keys.first()
+        val version = shortImageVersion(pinned.getValue(primary))
+        if (pinned.keys.any { resolved[it] == null }) return UpdateInfo(STATUS_UNKNOWN, version, checkedAt = nowSec)
+        return UpdateInfo(STATUS_CURRENT, version, version, checkedAt = nowSec)
+    }
+
+    /**
+     * The status of an `oci` app with followed tags: the [offline] check stands unless it is
+     * `current`; then the cached [online] result decides, so `current` rests on both checks. Without
+     * an online result the status is `checking` while one is running, else `unknown`.
+     */
+    fun combineFollow(offline: UpdateInfo, online: UpdateInfo?, checking: Boolean): UpdateInfo = when {
+        offline.status != STATUS_CURRENT -> offline
+        online != null -> online
+        else -> UpdateInfo(if (checking) STATUS_CHECKING else STATUS_UNKNOWN, offline.installedVersion, offline.availableVersion, checkedAt = offline.checkedAt)
+    }
+
+    /** Written reference to its new pinned reference, for each followed image whose tag moved. */
+    fun movedPins(pinned: Map<String, String>, follow: Map<String, String>, resolved: Map<String, String?>): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        for ((key, written) in follow) {
+            val now = resolved[key] ?: continue
+            if (now != pinned[key]) out[written] = now
+        }
+        return out
+    }
+
     fun parseApkInstalled(dbText: String): Map<String, String> {
         val out = LinkedHashMap<String, String>()
         var pkg: String? = null

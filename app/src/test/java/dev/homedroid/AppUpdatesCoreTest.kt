@@ -213,4 +213,56 @@ class AppUpdatesCoreTest {
         File(alpine, "opt/homeassistant/pyvenv.cfg").delete()
         assertEquals("2026.10.4" to "3.12", AppUpdatesCore.readPypiInstalled(alpine, "/opt/homeassistant", "homeassistant"))
     }
+    @Test fun followChecksOutdatedCurrentAndUnknown() {
+        val a = "ghcr.io/immich-app/immich-server@sha256:" + "a".repeat(64)
+        val b = "ghcr.io/immich-app/immich-server@sha256:" + "b".repeat(64)
+        val c = "ghcr.io/immich-app/redis@sha256:" + "c".repeat(64)
+        val pinned = mapOf("server" to a, "redis" to c)
+
+        val current = AppUpdatesCore.checkFollow(pinned, mapOf("server" to a, "redis" to c), 7)
+        assertEquals(AppUpdatesCore.STATUS_CURRENT, current.status)
+        assertEquals(7L, current.checkedAt)
+        assertFalse(current.eligible)
+
+        val outdated = AppUpdatesCore.checkFollow(pinned, mapOf("server" to b, "redis" to c), 7)
+        assertEquals(AppUpdatesCore.STATUS_OUTDATED, outdated.status)
+        assertEquals("a".repeat(12), outdated.installedVersion)
+        assertEquals("b".repeat(12), outdated.availableVersion)
+        assertTrue(outdated.eligible)
+
+        val unknown = AppUpdatesCore.checkFollow(pinned, mapOf("server" to a, "redis" to null), 7)
+        assertEquals(AppUpdatesCore.STATUS_UNKNOWN, unknown.status)
+        // A missing result is as unknown as a null one, and nothing followed is never "current".
+        assertEquals(AppUpdatesCore.STATUS_UNKNOWN, AppUpdatesCore.checkFollow(pinned, mapOf("server" to a), 7).status)
+        assertEquals(AppUpdatesCore.STATUS_UNKNOWN, AppUpdatesCore.checkFollow(emptyMap(), emptyMap(), 7).status)
+        // One image moved, another could not be read: the move is known.
+        assertEquals(AppUpdatesCore.STATUS_OUTDATED, AppUpdatesCore.checkFollow(pinned, mapOf("server" to b, "redis" to null), 7).status)
+    }
+
+    @Test fun availablePinsListWhatMoved() {
+        val a = "x/y@sha256:" + "a".repeat(64)
+        val b = "x/y@sha256:" + "b".repeat(64)
+        val out = AppUpdatesCore.movedPins(
+            mapOf("server" to a, "db" to a), mapOf("server" to "x/y:release", "db" to "x/z:1"), mapOf("server" to b, "db" to a),
+        )
+        assertEquals(mapOf("x/y:release" to b), out)
+        assertEquals(emptyMap<String, String>(), AppUpdatesCore.movedPins(mapOf("server" to a), mapOf("server" to "x/y:1"), mapOf("server" to null)))
+    }
+    @Test fun followedAppIsCurrentOnlyWhenBothChecksAgree() {
+        val cur = AppUpdatesCore.UpdateInfo(AppUpdatesCore.STATUS_CURRENT, "v1", "v1", checkedAt = 5)
+        fun online(status: String) = AppUpdatesCore.UpdateInfo(status, "v1", "v2", checkedAt = 9)
+        // The offline check wins unless it is current: what is installed is not what is pinned.
+        for (status in listOf(AppUpdatesCore.STATUS_OUTDATED, AppUpdatesCore.STATUS_UNKNOWN)) {
+            val off = AppUpdatesCore.UpdateInfo(status, "v0", "v1")
+            assertEquals(off, AppUpdatesCore.combineFollow(off, online(AppUpdatesCore.STATUS_CURRENT), false))
+        }
+        assertEquals(AppUpdatesCore.STATUS_CURRENT, AppUpdatesCore.combineFollow(cur, online(AppUpdatesCore.STATUS_CURRENT), false).status)
+        assertEquals(AppUpdatesCore.STATUS_OUTDATED, AppUpdatesCore.combineFollow(cur, online(AppUpdatesCore.STATUS_OUTDATED), false).status)
+        assertEquals(AppUpdatesCore.STATUS_CHECKING, AppUpdatesCore.combineFollow(cur, online(AppUpdatesCore.STATUS_CHECKING), true).status)
+        // No online result yet: never "current".
+        assertEquals(AppUpdatesCore.STATUS_UNKNOWN, AppUpdatesCore.combineFollow(cur, null, false).status)
+        val waiting = AppUpdatesCore.combineFollow(cur, null, true)
+        assertEquals(AppUpdatesCore.STATUS_CHECKING, waiting.status)
+        assertEquals("v1", waiting.installedVersion)
+    }
 }

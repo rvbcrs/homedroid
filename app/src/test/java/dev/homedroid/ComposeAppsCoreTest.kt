@@ -517,4 +517,68 @@ class ComposeAppsCoreTest {
             assertEquals("$bad", "pins_bad", pins(JSONObject().put("pins", bad)))
         }
     }
+    // ---- following floating tags ----
+
+    private val newServer = "ghcr.io/immich-app/immich-server@sha256:" + "b".repeat(64)
+
+    @Test fun repinReplacesPinsAndImagePortsOnly() {
+        val a = app()
+        val pins = linkedMapOf(server to Pin(newServer, true), db to a.pins.getValue(db))
+        val ports = linkedMapOf(server to listOf(2283, 9000), db to listOf(5432))
+        val b = ComposeAppsCore.repin(a, pins, ports, "≈ 2.0 GB")
+        assertEquals(pins, b.pins)
+        assertEquals(ports, b.imagePorts)
+        assertEquals("≈ 2.0 GB", b.size)
+        assertEquals("the real ports are not touched", a.ports, b.ports)
+        assertEquals(a.copy(pins = pins, imagePorts = ports, size = "≈ 2.0 GB"), b)
+    }
+
+    @Test fun refollowRepinsTheFollowedImageAndGivesOnlyNewGuestPortsARealPort() {
+        val a = app()
+        val inspected = ArrayList<String>()
+        val b = ComposeAppsCore.refollow(a, mapOf(server to newServer), { ref ->
+            inspected += ref
+            info(listOf(2283, 8081, 9000), mb = 50)
+        }, emptyMap(), { false })
+        assertEquals(listOf(newServer), inspected)
+        assertEquals(Pin(newServer, true), b.pins.getValue(server))
+        assertEquals("a digest pin is left alone", a.pins.getValue(db), b.pins.getValue(db))
+        assertEquals(listOf(2283, 8081, 9000), b.imagePorts.getValue(server))
+        assertEquals(a.imagePorts.getValue(db), b.imagePorts.getValue(db))
+        for ((guest, port) in a.ports) assertEquals("stored port of $guest stays", port, b.ports.getValue(guest))
+        assertEquals(setOf(2283, 5432, 8081, 9000), b.ports.keys)
+        assertEquals(PortAssignment(20002, null), b.ports.getValue(9000))
+        assertEquals("the size is kept while another image was not read", a.size, b.size)
+        assertEquals(a.copy(pins = b.pins, imagePorts = b.imagePorts, ports = b.ports), b)
+    }
+
+    @Test fun refollowIgnoresReferencesTheModuleDoesNotFollow() {
+        val a = app()
+        // A digest reference is never followed; a reference the module no longer has is stale.
+        val b = ComposeAppsCore.refollow(a, mapOf(db to newServer, "other/image:1" to newServer), { error("no read") }, emptyMap(), { false })
+        assertEquals(a, b)
+    }
+
+    @Test fun refollowRefusedPortFailsWithAnEnglishMessage() {
+        val e = try {
+            ComposeAppsCore.refollow(app(), mapOf(server to newServer), { info(listOf(2283, 8081, 9000)) }, emptyMap(), { true })
+            null
+        } catch (e: java.io.IOException) { e }
+        assertEquals("No free port for port 9000 of Immich; free a port and update again", e?.message)
+    }
+
+    @Test fun refollowKeepsInspectErrors() {
+        val code = try {
+            ComposeAppsCore.refollow(app(), mapOf(server to newServer), { throw Oci.InspectError("try_later", "busy") }, emptyMap(), { false })
+            ""
+        } catch (e: Oci.InspectError) { e.code }
+        assertEquals("try_later", code)
+    }
+
+    @Test fun refollowRecomputesTheSizeWhenEveryImageWasRead() {
+        val a = app().let { it.copy(pins = it.pins.mapValues { (_, p) -> p.copy(follow = true) }) }
+        val b = ComposeAppsCore.refollow(a, mapOf(server to newServer, db to "ghcr.io/immich-app/postgres@sha256:" + "3".repeat(64)),
+            { info(listOf(1), mb = 100) }, emptyMap(), { false })
+        assertEquals("≈ 200 MB", b.size)
+    }
 }

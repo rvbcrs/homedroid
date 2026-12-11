@@ -43,6 +43,7 @@ class ServerService : Service() {
         private const val EXTRA_VERSION = "version"
         private const val EXTRA_DELETE_DATA = "deleteData"
         private const val EXTRA_DELETE_LIBRARY = "deleteLibrary"
+        private const val EXTRA_FOLLOW = "followTags"
         private const val EXTRA_DEPLOY = "deploy"
         private const val ACTION_MOVE = "dev.homedroid.MOVE"
         private const val EXTRA_KIND = "kind"
@@ -83,8 +84,12 @@ class ServerService : Service() {
 
         fun install(ctx: Context, app: AppDef) = startJob(ctx, ACTION_INSTALL, app)
 
-        /** Brings [app] to the newest version: its Alpine packages, images and install script. Data is kept. */
-        fun update(ctx: Context, app: AppDef) = startJob(ctx, ACTION_UPDATE, app)
+        /**
+         * Brings [app] to the newest version: its Alpine packages, images and install script. Data is
+         * kept. Followed floating tags that moved are re-pinned too, unless [followTags] is false (a
+         * saved edit installs what it changed and never moves another pin).
+         */
+        fun update(ctx: Context, app: AppDef, followTags: Boolean = true) = startJob(ctx, ACTION_UPDATE, app, followTags = followTags)
 
         /** Updates each app in [ids] sequentially, pausing and restarting only the affected apps. */
         fun updateAll(ctx: Context, ids: List<String>) {
@@ -105,10 +110,12 @@ class ServerService : Service() {
 
         private fun startJob(
             ctx: Context, action: String, app: AppDef, deleteData: Boolean = false, deleteLibrary: Boolean = false,
+            followTags: Boolean = true,
         ) {
             ctx.startForegroundService(
                 Intent(ctx, ServerService::class.java).setAction(action).putExtra(EXTRA_APP, app.id)
                     .putExtra(EXTRA_DELETE_DATA, deleteData).putExtra(EXTRA_DELETE_LIBRARY, deleteLibrary)
+                    .putExtra(EXTRA_FOLLOW, followTags)
             )
         }
 
@@ -228,7 +235,8 @@ class ServerService : Service() {
                 val action = intent.action!!
                 val deleteData = intent.getBooleanExtra(EXTRA_DELETE_DATA, false)
                 val deleteLibrary = intent.getBooleanExtra(EXTRA_DELETE_LIBRARY, false)
-                installer.execute { runJob(id, action, deleteData, deleteLibrary) }
+                val followTags = intent.getBooleanExtra(EXTRA_FOLLOW, true)
+                installer.execute { runJob(id, action, deleteData, deleteLibrary, followTags) }
             }
             ACTION_UPDATE_ALL -> {
                 val ids = intent.getStringArrayListExtra(EXTRA_APPS).orEmpty()
@@ -435,7 +443,7 @@ class ServerService : Service() {
         }
     }
 
-    private fun runJob(id: String?, action: String, deleteData: Boolean, deleteLibrary: Boolean) {
+    private fun runJob(id: String?, action: String, deleteData: Boolean, deleteLibrary: Boolean, followTags: Boolean = true) {
         val paths = Paths(this)
         val apps = Apps(this, paths)
         val app = apps.catalog.firstOrNull { it.id == id } ?: return
@@ -479,7 +487,7 @@ class ServerService : Service() {
                         val rc = alpine.run("apk update && apk upgrade --no-cache", Jobs::line)
                         if (rc != 0) throw java.io.IOException("apk upgrade exited with $rc")
                     }
-                    installApp(app, apps, alpine, paths)
+                    installApp(if (followTags) refollowed(app, apps, paths) else app, apps, alpine, paths)
                 }
             } else if (install) {
                 installApp(app, apps, alpine, paths)
@@ -599,7 +607,7 @@ class ServerService : Service() {
                         apkUpgradeError
                     } else {
                         try {
-                            installApp(app, apps, alpine, paths)
+                            installApp(refollowed(app, apps, paths), apps, alpine, paths)
                         } catch (e: Exception) {
                             e.message ?: e.toString()
                         }
@@ -624,6 +632,31 @@ class ServerService : Service() {
         worker.execute { reconcileNow(forceRestart = group.serviceNames.toSet()) }
         AppUpdates.invalidate()
         AppUpdates.maybeCheckAsync(this, force = true)
+    }
+
+    /**
+     * [app] as it should be installed by an update: when [AppUpdates] found followed tags that now
+     * point elsewhere, the module is re-pinned first ([ComposeAppsCore.refollow]: read the new
+     * images, give only new guest ports a real port), saved, and its definition read again. Runs
+     * with the module's daemons stopped, so its own ports are free to probe. Anything else is
+     * returned as it is.
+     */
+    private fun refollowed(app: AppDef, apps: Apps, paths: Paths): AppDef {
+        val available = AppUpdates.availablePins(app.id)
+        if (available.isEmpty()) return app
+        val stored = apps.composeApps().firstOrNull { it.id == app.id } ?: return app
+        Jobs.line("Reading the new images behind ${available.keys.joinToString()}")
+        val oci = Oci(Oci.archFor(paths.libDir))
+        val taken = CustomModules.takenPorts(apps, Deploys(this, paths), Config(this), app.id)
+        val updated = try {
+            ComposeAppsCore.refollow(stored, available, oci::inspect, taken) { !Dashboard.portFree(it) }
+        } catch (e: Oci.InspectError) {
+            throw IOException("Could not read the new version of an image: ${e.message}")
+        }
+        if (updated == stored) return app
+        apps.saveCompose(apps.composeApps().map { if (it.id == app.id) updated else it })
+        Jobs.line("Pinned ${available.keys.joinToString()} to the digest its tag points to now")
+        return apps.catalog.firstOrNull { it.id == app.id } ?: throw IOException("${app.name} could not be prepared; check it again")
     }
 
     /** Pulls [app]'s images and runs its install script; returns an error, or null. */

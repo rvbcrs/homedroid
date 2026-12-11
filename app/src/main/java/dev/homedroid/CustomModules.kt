@@ -155,12 +155,7 @@ class CustomModules(
      * Every port a custom module may not use, with its owner: built-in UI and internal ports,
      * deployments, Homedroid's own, and the ports of image and compose modules, except [exceptId]'s.
      */
-    private fun takenPorts(exceptId: String?): Map<Int, String> {
-        val builtin = apps.catalog.filter { !it.custom && it.port > 0 }.associate { it.port to it.name }
-        val deployPorts = deploys.all().flatMap { d -> listOfNotNull(d.port to d.name, d.balance?.let { it.port to d.name }) }.toMap()
-        return CustomAppsCore.takenPorts(builtin, deployPorts, Deploys.RESERVED_PORTS + OWN_PORTS + cfg.sshPort,
-            apps.custom(), exceptId, apps.composeApps())
-    }
+    private fun takenPorts(exceptId: String?): Map<Int, String> = takenPorts(apps, deploys, cfg, exceptId)
 
     private fun oci() = Oci(Oci.archFor(paths.libDir))
 
@@ -192,17 +187,28 @@ class CustomModules(
         return error(status, e.code, message)
     }
 
-    private companion object {
+    companion object {
         /** Create, edit and delete read, check and rewrite one file; one at a time. */
-        val LOCK = Any()
+        private val LOCK = Any()
+
+        /**
+         * Every port a custom module may not use, with its owner: built-in UI and internal ports,
+         * deployments, Homedroid's own, and the ports of image and compose modules, except [exceptId]'s.
+         */
+        fun takenPorts(apps: Apps, deploys: Deploys, cfg: Config, exceptId: String?): Map<Int, String> {
+            val builtin = apps.catalog.filter { !it.custom && it.port > 0 }.associate { it.port to it.name }
+            val deployPorts = deploys.all().flatMap { d -> listOfNotNull(d.port to d.name, d.balance?.let { it.port to d.name }) }.toMap()
+            return CustomAppsCore.takenPorts(builtin, deployPorts, Deploys.RESERVED_PORTS + OWN_PORTS + cfg.sshPort,
+                apps.custom(), exceptId, apps.composeApps())
+        }
 
         /**
          * Homedroid's own ports besides [Deploys.RESERVED_PORTS]: the Cloudflare solver, the Wi-Fi
          * repeater's HTTP, proxy auto-configuration and SOCKS5 proxies, and Tailscale's local proxy.
          */
-        val OWN_PORTS = setOf(SolverCore.PORT, RepeaterCore.HTTP_PORT, RepeaterCore.PAC_PORT, RepeaterCore.SOCKS_PORT, Tailscale.PROXY_PORT)
+        private val OWN_PORTS = setOf(SolverCore.PORT, RepeaterCore.HTTP_PORT, RepeaterCore.PAC_PORT, RepeaterCore.SOCKS_PORT, Tailscale.PROXY_PORT)
 
-        val INVALID = mapOf(
+        private val INVALID = mapOf(
             "ref_bad" to "That is not an image reference like ghcr.io/org/app:1.2.3",
             "ref_floating" to "Use a fixed version tag or a digest, not latest or no tag",
             "id_bad" to "That module id is not valid",

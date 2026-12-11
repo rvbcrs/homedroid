@@ -202,6 +202,48 @@ object ComposeAppsCore {
         return out
     }
 
+    /**
+     * [app] re-pinned: [newPins] and [imagePorts] (both by written reference) replace its own,
+     * and [size] its size. Real ports, texts and every other field stay.
+     */
+    fun repin(app: ComposeApp, newPins: Map<String, Pin>, imagePorts: Map<String, List<Int>>, size: String): ComposeApp =
+        app.copy(pins = newPins, imagePorts = imagePorts, size = size)
+
+    /**
+     * What the update of a followed tag does to [app], before anything is pulled. [available]
+     * maps written references to the pinned reference their tag points to now; only references the
+     * module pins with `follow` count. Each new image is read by [inspect] for its ports (throws
+     * [Oci.InspectError]), the pins move, and [ComposeCore.assignPorts] runs with the stored real
+     * ports, so only guest ports the new images add get one. A port that cannot be given a real
+     * port, or a compose file that no longer reads, is an [java.io.IOException] with an English
+     * message. The size is added up again only when every image was read.
+     */
+    fun refollow(
+        app: ComposeApp, available: Map<String, String>, inspect: (String) -> ImageInfo,
+        taken: Map<Int, String>, inUse: (Int) -> Boolean,
+    ): ComposeApp {
+        val moving = available.filter { (ref, _) -> app.pins[ref]?.follow == true }
+        if (moving.isEmpty()) return app
+        val pins = LinkedHashMap(app.pins)
+        val imagePorts = LinkedHashMap(app.imagePorts)
+        val bytes = HashMap<String, Long>()
+        for ((ref, digest) in moving) {
+            val info = inspect(digest)
+            pins[ref] = Pin(digest, true)
+            imagePorts[ref] = info.ports
+            bytes[ref] = info.bytes
+        }
+        val size = if (pins.keys.all { it in bytes }) ComposeCore.sizeLabel(bytes.values.sum()) else app.size
+        val repinned = repin(app, pins, imagePorts, size)
+        val project = ComposeCore.project(app.compose, app.files, arch = "")
+        if (project.lines.any { it.level == ComposeCore.LEVEL_REFUSE }) throw java.io.IOException("The compose file of ${app.name} no longer reads; edit it and update again")
+        val assigned = ComposeCore.assignPorts(project, imagePorts, app.ports, taken, inUse)
+        assigned.lines.firstOrNull { it.level == ComposeCore.LEVEL_REFUSE }?.let { line ->
+            throw java.io.IOException("No free port for port ${line.params["port"]} of ${app.name}; free a port and update again")
+        }
+        return repinned.copy(ports = assigned.ports)
+    }
+
     // ---- requests ----
 
     /** The texts of a dashboard request: the compose file, and env files by name as written. */

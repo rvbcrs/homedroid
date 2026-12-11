@@ -109,7 +109,7 @@ class ComposeModules(
             val action = ComposeAppsCore.editAction(current, saved, apps.isInstalled(id))
             apps.saveCompose(list.map { if (it.id == id) saved else it })
             when (action) {
-                CustomAppsCore.EditAction.UPDATE -> ServerService.update(ctx, def)
+                CustomAppsCore.EditAction.UPDATE -> ServerService.update(ctx, def, followTags = false)  // Save never moves another pin
                 CustomAppsCore.EditAction.RECONCILE -> ServerService.reconcile(ctx)
                 CustomAppsCore.EditAction.NONE -> Unit
             }
