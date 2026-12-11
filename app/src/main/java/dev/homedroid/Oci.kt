@@ -262,6 +262,7 @@ class Oci(
                     readTimeout = t
                 }
                 setRequestProperty("Accept", accept)
+                setRequestProperty("User-Agent", USER_AGENT)
                 if (withAuth) image.token?.let { setRequestProperty("Authorization", "Bearer $it") }
             }
             val status = c.responseCode
@@ -307,6 +308,7 @@ class Oci(
         val service = params["service"]?.let { "&service=$it" }.orEmpty()
         val scope = params["scope"] ?: "repository:${image.repo}:pull"
         val c = URL("$realm?scope=$scope$service").openConnection() as HttpURLConnection
+        c.setRequestProperty("User-Agent", USER_AGENT)
         if (bound != null) {
             val t = bound.timeout()
             c.connectTimeout = t
@@ -328,6 +330,9 @@ class Oci(
     companion object {
         const val CONFIG_FILE = ".homedroid-image.json"
         const val META_FILE = ".homedroid-image-meta.json"
+
+        /** Sent on every registry request: without it Android adds its own, with the phone's model and build. */
+        private const val USER_AGENT = "Homedroid"
 
         /** Persists pulled image ref and resolved manifest/config digest alongside [CONFIG_FILE]. */
         fun writeMeta(dir: File, ref: String, digest: String) {

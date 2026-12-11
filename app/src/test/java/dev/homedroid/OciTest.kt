@@ -365,6 +365,7 @@ class OciTest {
         val requests = java.util.Collections.synchronizedList(ArrayList<String>())
         val accepts = java.util.Collections.synchronizedList(ArrayList<String?>())
         val auths = java.util.Collections.synchronizedList(ArrayList<String?>())
+        val agents = java.util.Collections.synchronizedList(ArrayList<String?>())
         private val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0)
         val host get() = "127.0.0.1:${server.address.port}"
         init {
@@ -372,6 +373,7 @@ class OciTest {
                 requests += "${ex.requestMethod} ${ex.requestURI.path}"
                 accepts += ex.requestHeaders.getFirst("Accept")
                 auths += ex.requestHeaders.getFirst("Authorization")
+                agents += ex.requestHeaders.getFirst("User-Agent")
                 handler(ex)
                 ex.close()
             }
@@ -446,6 +448,25 @@ class OciTest {
                 reg.requests,
             )
             assertEquals("Bearer t0k", reg.auths.last())
+        }
+    }
+
+    @Test fun everyRegistryRequestSendsOnlyAGenericUserAgent() {
+        // The JVM and Android add their own agent (the device model and build on a phone) unless one is set.
+        lateinit var realm: String
+        FakeRegistry { ex ->
+            when {
+                ex.requestURI.path == "/token" -> ex.reply(200, """{"token":"t0k"}""".toByteArray())
+                ex.requestHeaders.getFirst("Authorization") != "Bearer t0k" ->
+                    ex.reply(401, ByteArray(0), "WWW-Authenticate" to """Bearer realm="$realm",service="reg"""")
+                ex.requestMethod == "HEAD" -> ex.reply(405)
+                else -> ex.reply(200, manifestBody)
+            }
+        }.use { reg ->
+            realm = "http://${reg.host}/token"
+            Oci("arm64", scheme = "http").resolve("${reg.host}/app/img:release")
+            assertEquals(4, reg.requests.size)   // HEAD 401, token, HEAD 405, GET 200
+            assertEquals(reg.requests.toString(), List(reg.requests.size) { "Homedroid" }, reg.agents.toList())
         }
     }
 
