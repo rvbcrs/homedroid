@@ -1,9 +1,10 @@
 Adds --port-map=GUEST:REAL[:lo],...: a guest port -> real port map for the traced process
 tree, so each compose module can bind its own 80 or 5432 while sharing the phone's network.
 bind() of a listed guest port binds its real port (on 127.0.0.1 / ::ffff:127.0.0.1 for "lo"
-entries); connect() to a loopback address and a listed guest port goes to its real port. The
-rewritten sockaddr is pushed to the tracee's stack, so its own buffer is never modified. A bad
-value makes proot exit before the guest starts.
+entries); connect() to a loopback address and a listed guest port goes to its real port. An
+IPV6_V6ONLY socket refuses ::ffff:127.0.0.1, so an IPv6 "lo" bind that fails with EINVAL is
+run again on ::1. The rewritten sockaddr is pushed to the tracee's stack, so its own buffer is
+never modified. A bad value makes proot exit before the guest starts.
 
 --- a/src/GNUmakefile
 +++ b/src/GNUmakefile
@@ -64,10 +65,10 @@ value makes proot exit before the guest starts.
 +	  .handler = handle_option_port_map,
 +	  .description = "Map guest ports to real ports: *list* is GUEST:REAL[:lo],...",
 +	  .detail = "\tA bind(2) to a listed GUEST port binds its REAL port instead,\n\
-+\ton 127.0.0.1 (::ffff:127.0.0.1 for IPv6) when the entry ends in\n\
-+\t\":lo\".  A connect(2) to a loopback address and a listed GUEST port\n\
-+\tgoes to its REAL port.  Ports are 1-65535, at most 64 entries, each\n\
-+\tGUEST port once.",
++\ton 127.0.0.1 (::ffff:127.0.0.1 for IPv6, ::1 for an IPV6_V6ONLY\n\
++\tsocket) when the entry ends in \":lo\".  A connect(2) to a loopback\n\
++\taddress and a listed GUEST port goes to its REAL port.  Ports are\n\
++\t1-65535, at most 64 entries, each GUEST port once.",
 +	},
          { .class = "Extension options",
            .arguments = {
@@ -84,7 +85,7 @@ value makes proot exit before the guest starts.
  #if defined(__ANDROID__) || defined(__BIONIC__)
 --- a/src/extension/port_map/port_map.c
 +++ b/src/extension/port_map/port_map.c
-@@ -0,0 +1,369 @@
+@@ -0,0 +1,459 @@
 +/* -*- c-set-style: "K&R"; c-basic-offset: 8 -*-
 + *
 + * This file is part of PRoot.
@@ -111,7 +112,10 @@ value makes proot exit before the guest starts.
 + *
 + * - bind: a mapped guest port becomes its real port; for an "lo" entry
 + *   the address becomes 127.0.0.1 (IPv4) or ::ffff:127.0.0.1 (IPv6, so
-+ *   a dual-stack socket still accepts IPv4 loopback clients).
++ *   a dual-stack socket still accepts IPv4 loopback clients).  A socket
++ *   with IPV6_V6ONLY refuses that address with EINVAL, so such an IPv6
++ *   bind gets a sysexit stop and, on EINVAL, is run again on ::1: the
++ *   program gets the result of that second bind.
 + * - connect: to 127.0.0.0/8, ::1 or ::ffff:127.0.0.0/104, a mapped guest
 + *   port becomes its real port.
 + *
@@ -120,7 +124,8 @@ value makes proot exit before the guest starts.
 + * instead of overwriting the tracee's own buffer: the program never sees
 + * the real port in its memory, and a retried call is translated again
 + * from the guest port.  Only bind, connect and socketcall are filtered,
-+ * with no sysexit stage, and nothing is printed.  */
++ * with no sysexit stage except for the IPv6 loopback-only binds above
++ * (one stop per listening socket), and nothing is printed.  */
 +
 +#include <sys/socket.h>  /* AF_INET*, struct sockaddr_storage, */
 +#include <netinet/in.h>  /* struct sockaddr_in*, IN6_IS_ADDR_*, */
@@ -139,6 +144,7 @@ value makes proot exit before the guest starts.
 +#include "tracee/reg.h"
 +#include "tracee/mem.h"
 +#include "tracee/abi.h"
++#include "syscall/chain.h"
 +
 +#define PORT_MAP_MAX_ENTRIES 64
 +
@@ -232,13 +238,22 @@ value makes proot exit before the guest starts.
 +	return NULL;
 +}
 +
++/* ::ffff:127.0.0.1, the address of an IPv6 loopback-only bind.  */
++static bool is_v4mapped_localhost(const struct in6_addr *addr)
++{
++	static const uint8_t localhost[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1 };
++
++	return memcmp(addr->s6_addr, localhost, sizeof(localhost)) == 0;
++}
++
 +/**
 + * Rewrite the @size bytes of sockaddr read into @addr for a bind
 + * (@is_bind) or a connect.  Returns the number of bytes to push to the
-+ * tracee if @addr was changed, otherwise 0.
++ * tracee if @addr was changed, otherwise 0.  *@v6_loopback tells
++ * whether it is an IPv6 bind made loopback-only.
 + */
 +static size_t map_sockaddr(const PortMapConfig *config, bool is_bind,
-+			struct sockaddr_storage *addr, word_t size)
++			struct sockaddr_storage *addr, word_t size, bool *v6_loopback)
 +{
 +	const PortMapEntry *entry;
 +
@@ -278,7 +293,8 @@ value makes proot exit before the guest starts.
 +			return 0;
 +
 +		in6->sin6_port = htons(entry->real);
-+		if (is_bind && entry->loopback) {
++		*v6_loopback = is_bind && entry->loopback;
++		if (*v6_loopback) {
 +			/* ::ffff:127.0.0.1 */
 +			memset(&in6->sin6_addr, 0, sizeof(in6->sin6_addr));
 +			in6->sin6_addr.s6_addr[10] = 0xff;
@@ -301,12 +317,14 @@ value makes proot exit before the guest starts.
 + * Translate the sockaddr of @size bytes at @address in the @tracee
 + * memory.  If it is changed, *@address is set to a translated copy on
 + * the tracee's stack and 1 is returned; 0 if nothing is to be done,
-+ * -errno if the copy could not be pushed.
++ * -errno if the copy could not be pushed.  An IPv6 loopback-only bind
++ * also asks for the sysexit stage, see retry_v6only_bind().
 + */
 +static int push_mapped_sockaddr(Tracee *tracee, const PortMapConfig *config, bool is_bind,
 +			word_t *address, word_t size)
 +{
 +	struct sockaddr_storage addr;
++	bool v6_loopback = false;
 +	size_t length;
 +	word_t copy;
 +	int status;
@@ -321,7 +339,7 @@ value makes proot exit before the guest starts.
 +	if (read_data(tracee, &addr, *address, size) < 0)
 +		return 0;
 +
-+	length = map_sockaddr(config, is_bind, &addr, size);
++	length = map_sockaddr(config, is_bind, &addr, size, &v6_loopback);
 +	if (length == 0)
 +		return 0;
 +
@@ -332,6 +350,13 @@ value makes proot exit before the guest starts.
 +	status = write_data(tracee, copy, &addr, length);
 +	if (status < 0)
 +		return status;
++
++	/* The copy stays below the stack pointer until the sysexit
++	 * stage, where the original one is restored.  */
++	if (v6_loopback) {
++		tracee->sysexit_pending = true;
++		tracee->restart_how = PTRACE_SYSCALL;
++	}
 +
 +	*address = copy;
 +	return 1;
@@ -414,6 +439,67 @@ value makes proot exit before the guest starts.
 +	}
 +}
 +
++/**
++ * At the sysexit stage of a bind: if it was an IPv6 loopback-only bind
++ * pushed by push_mapped_sockaddr() and the kernel refused it with
++ * EINVAL (an IPV6_V6ONLY socket cannot take ::ffff:127.0.0.1), turn the
++ * copy into ::1 and run the same bind again; the program gets the
++ * result of that chained bind.  Recognised by its pushed copy, so it
++ * needs no per-process state: PRoot's own AF_UNIX copies have another
++ * family, and binds nobody redirected keep their original argument.
++ */
++static void retry_v6only_bind(Tracee *tracee, const PortMapConfig *config)
++{
++	const Sysnum sysnum = get_sysnum(tracee, ORIGINAL);
++	struct sockaddr_in6 in6;
++	word_t address;
++	size_t i;
++
++	if ((int) peek_reg(tracee, CURRENT, SYSARG_RESULT) != -EINVAL
++	    || peek_reg(tracee, MODIFIED, SYSARG_2) == peek_reg(tracee, ORIGINAL, SYSARG_2))
++		return;
++
++	switch (sysnum) {
++	case PR_bind:
++		address = peek_reg(tracee, MODIFIED, SYSARG_2);
++		break;
++
++	case PR_socketcall:
++		if (peek_reg(tracee, ORIGINAL, SYSARG_1) != SYS_BIND)
++			return;
++		/* The second word of the pushed argument array.  */
++		address = peek_word(tracee, peek_reg(tracee, MODIFIED, SYSARG_2) + sizeof_word(tracee));
++		if (errno != 0)
++			return;
++		break;
++
++	default:
++		return;
++	}
++
++	if (read_data(tracee, &in6, address, sizeof(in6)) < 0
++	    || in6.sin6_family != AF_INET6
++	    || !is_v4mapped_localhost(&in6.sin6_addr))
++		return;
++
++	for (i = 0; i < config->count; i++) {
++		if (config->entries[i].loopback && config->entries[i].real == ntohs(in6.sin6_port))
++			break;
++	}
++	if (i == config->count)
++		return;
++
++	in6.sin6_addr = (struct in6_addr) IN6ADDR_LOOPBACK_INIT;
++	if (write_data(tracee, address, &in6, sizeof(in6)) < 0)
++		return;
++
++	(void) register_chained_syscall(tracee, sysnum,
++				peek_reg(tracee, MODIFIED, SYSARG_1),
++				peek_reg(tracee, MODIFIED, SYSARG_2),
++				peek_reg(tracee, MODIFIED, SYSARG_3),
++				0, 0, 0);
++}
++
 +int port_map_callback(Extension *extension, ExtensionEvent event, intptr_t data1,
 +		intptr_t data2 UNUSED)
 +{
@@ -449,6 +535,11 @@ value makes proot exit before the guest starts.
 +			return 0;
 +		return map_syscall_enter(TRACEE(extension),
 +					talloc_get_type_abort(extension->config, PortMapConfig));
++
++	case SYSCALL_EXIT_END:
++		retry_v6only_bind(TRACEE(extension),
++				talloc_get_type_abort(extension->config, PortMapConfig));
++		return 0;
 +
 +	default:
 +		return 0;

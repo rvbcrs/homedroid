@@ -536,12 +536,18 @@ Short emulator checks before the code that depends on them:
    on `127.0.0.1:20001` and was refused on the LAN address `10.0.2.15:20001`.
    `python3 -m http.server --bind :: 5432` answered `http://127.0.0.1:5432/` from inside the
    map. Malformed values, 65 entries and a repeated option make proot exit with an error before
-   the guest runs; 64 entries are accepted. Limits found: a socket with `IPV6_V6ONLY` cannot
-   bind a loopback-only entry (`EINVAL`), so PostgreSQL with `listen_addresses = '*'` keeps
-   its IPv4 socket and logs a warning for the IPv6 one; a client that tries only `::1` does not
-   reach a loopback-only entry; `getsockname` reports the real port. Not yet checked: the
-   armeabi-v7a and x86_64 builds at runtime (they compile on a macOS host), CI, and the
-   tailscaled half, which comes with the tailscaled setting.
+   the guest runs; 64 entries are accepted. A socket with `IPV6_V6ONLY` refuses
+   `::ffff:127.0.0.1` with `EINVAL`. The patch gives such a loopback-only IPv6 bind one sysexit
+   stop and, on `EINVAL`, runs it again on `::1`, and the program gets that second result.
+   So v6-only listeners work: nginx's stock `listen 5432; listen [::]:5432;` started and
+   bound `127.0.0.1:20001` and `::1:20001` side by side, and it answered on both. A python
+   listener with `IPV6_V6ONLY` set bound `::1:20001`. Dual-stack and IPv4 listeners keep
+   `::ffff:127.0.0.1:20001` and `127.0.0.1:20001`. All of this was checked in both modes. Limits:
+   a v6-only listener is not reachable on `127.0.0.1` and a dual-stack one is not reachable on
+   `::1`, unless the program opens both sockets; `getsockname` reports the real port. Not yet
+   checked: the armeabi-v7a and x86_64 builds at runtime (they compile on a macOS host), the
+   32-bit `socketcall` path, CI, and the tailscaled half, which comes with the tailscaled
+   setting.
 2. **Privilege drops.** Which of `setpriv`, `su-exec`, `gosu`, `s6-setuidgid`, `chpst` fail under
    proot `-0`; the `setpriv` shim lets Uptime Kuma start with its own entrypoint.
 3. **Databases.** Official `postgres`, `mariadb` and `valkey` images start with the adaptations,
