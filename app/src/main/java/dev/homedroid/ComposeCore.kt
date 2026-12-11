@@ -288,6 +288,7 @@ object ComposeCore {
             var imageLine = entry.keyLine
             var buildLine = 0
             var entrypoint: List<String>? = null
+            var entrypointLine = entry.keyLine
             var command: List<String>? = null
             var workdir: String? = null
             var envFileNode: YNode? = null
@@ -303,7 +304,7 @@ object ComposeCore {
                     "image" -> { hasImage = true; image = scalar(v); imageLine = e.keyLine }
                     "build" -> buildLine = e.keyLine
                     "platform" -> checkPlatform(v, name)
-                    "entrypoint" -> entrypoint = argv(v, name)
+                    "entrypoint" -> { entrypoint = argv(v, name); entrypointLine = e.keyLine }
                     "command" -> command = argv(v, name)
                     "working_dir" -> workdir = scalar(v)
                     "environment" -> envNode = v
@@ -357,6 +358,9 @@ object ComposeCore {
                 img.isNullOrEmpty() || !validImage(img) -> refuse("image_bad", imageLine, name)
                 buildLine > 0 -> warn("build_ignored", buildLine, name)
             }
+            // An empty entrypoint also clears the image's Cmd, as Docker does: with no command left
+            // there is no program to run.
+            if (entrypoint?.isEmpty() == true && command.isNullOrEmpty()) refuse("command_bad", entrypointLine, name)
             val env = LinkedHashMap<String, String>()
             envFileNode?.let { readEnvFiles(it, name, env) }
             envNode?.let { readEnvironment(it, name, env) }

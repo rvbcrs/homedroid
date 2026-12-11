@@ -158,9 +158,18 @@ class ComposeCoreTest {
             assertEquals(listOf("npm", "start"), it.command)
             assertNull(it.entrypoint)
         }
-        web("entrypoint: []").svc().let {
-            assertEquals(emptyList<String>(), it.entrypoint)
-            assertNull(it.command)
+        // An empty entrypoint clears the image's Cmd too: without a command there is nothing to run.
+        for (body in listOf("entrypoint: []", "entrypoint: \"\"", "entrypoint: []\ncommand: []", "entrypoint: []\ncommand: \"\"")) {
+            web(body).let {
+                assertFalse(body, it.ok)
+                assertLine(it, LEVEL_REFUSE, "command_bad", 4, "web")
+                assertEquals(body, emptyList<String>(), it.svc().entrypoint)
+            }
+        }
+        web("entrypoint: []\ncommand: npm start").let {
+            assertTrue(it.lines.toString(), it.ok)
+            assertEquals(emptyList<String>(), it.svc().entrypoint)
+            assertEquals(listOf("npm", "start"), it.svc().command)
         }
         web("entrypoint: [\"/bin/sh\", \"-c\"]\ncommand: \"echo 'a b'\"\nworking_dir: /srv").svc().let {
             assertEquals(listOf("/bin/sh", "-c"), it.entrypoint)
