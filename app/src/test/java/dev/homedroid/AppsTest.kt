@@ -229,6 +229,8 @@ class AppsTest {
         assertTrue(catalog.none { it.id.startsWith(CustomAppsCore.ID_PREFIX) || it.id == "custom" })
         assertTrue(catalog.none { it.custom || it.filesDir != null })
         assertTrue(catalog.flatMap { it.services }.none { it.lowPorts })
+        assertTrue(catalog.none { it.compose || it.hosts != null || it.update.follow.isNotEmpty() })
+        assertTrue(catalog.flatMap { it.services }.none { it.cmd != null || it.workdir != null || it.wrap.isNotEmpty() || it.portMap.isNotEmpty() })
     }
     @Test fun mergeAppendsCustomAndDropsIdClashes() {
         val builtin = Apps.parse(catalogFile().readText())
@@ -241,6 +243,118 @@ class AppsTest {
         val clash = CustomApp("immich", "Fake", "a/b:1", 2283, true, emptyList(), emptyMap(), emptyList(), "")
         assertEquals(builtin.map { it.id }, Apps.merge(builtin, listOf(clash)).map { it.id })
     }
+
+    private val adaptations: List<ComposeCore.Adaptation> by lazy {
+        val file = listOf(File("src/main/assets/compose-adaptations.json"), File("app/src/main/assets/compose-adaptations.json")).first(File::isFile)
+        ComposeCore.parseAdaptations(file.readText())
+    }
+
+    private fun composeResource(path: String) = javaClass.classLoader!!.getResource("compose/$path")!!.readText()
+
+    /** The Immich fixture as Check and Save store it: pins, image ports and real ports filled in. */
+    private fun immichCompose(id: String = "custom-immich"): Pair<ComposeApp, ComposeCore.Project> {
+        // A command and a working directory, so the parser's cmd and workdir are exercised too.
+        val compose = composeResource("immich/compose.yaml").replace(
+            "immich-machine-learning:\${IMMICH_VERSION:-release}\n",
+            "immich-machine-learning:\${IMMICH_VERSION:-release}\n    command: [\"python\", \"-m\", \"immich_ml\"]\n    working_dir: /usr/src\n",
+        )
+        val files = mapOf(".env" to composeResource("immich/env"))
+        val p = ComposeCore.project(compose, files, "")
+        val hex = "a".repeat(64)
+        val pins = p.services.map { it.image }.distinct().associateWith { ref ->
+            val repo = ref.substringBefore('@').let { n -> if (n.lastIndexOf(':') > n.lastIndexOf('/')) n.substringBeforeLast(':') else n }
+            Pin("$repo@" + if ('@' in ref) ref.substringAfter('@') else "sha256:$hex", ComposeCore.followed(ref))
+        }
+        val imagePorts = mapOf(
+            "ghcr.io/immich-app/immich-server:release" to listOf(2283),
+            "ghcr.io/immich-app/immich-machine-learning:release" to listOf(3003),
+            p.services.single { it.name == "redis" }.image to listOf(6379),
+            p.services.single { it.name == "database" }.image to listOf(5432),
+        )
+        val ports = ComposeCore.assignPorts(p, imagePorts, emptyMap(), emptyMap()) { false }.ports
+        return ComposeApp(id, "Immich", compose, files, pins, imagePorts, ports, 2283, "≈ 2.1 GB") to p
+    }
+
+    @Test fun mergeCompose() {
+        val builtin = Apps.parse(catalogFile().readText())
+        val (immich, project) = immichCompose()
+        val f = File(tmp.root, "custom-apps.json")
+        CustomAppsCore.save(f, listOf(custom("custom-kuma")))
+        ComposeAppsCore.save(f, listOf(immich))
+        val catalog = CustomCatalog.get(f, builtin, adaptations = adaptations)
+        assertEquals(builtin.map { it.id } + listOf("custom-kuma", "custom-immich"), catalog.map { it.id })
+        assertFalse(catalog.single { it.id == "custom-kuma" }.compose)
+
+        val def = catalog.last()
+        assertTrue(def.compose)
+        assertTrue(def.custom)
+        assertEquals("files", def.filesDir)
+        assertEquals(2283, def.port)
+        assertTrue(def.openable)
+        assertEquals("≈ 2.1 GB", def.size)
+        assertEquals(listOf("immich-machine-learning", "redis", "database", "immich-server"), def.services.map { it.name })
+        assertEquals(def.services.map { "custom-immich-${it.name}" }, def.serviceNames)
+        assertEquals(setOf("immich-machine-learning", "redis", "database", "immich-server"), def.images.keys)
+        assertEquals(immich.pins.getValue("ghcr.io/immich-app/immich-server:release").digest, def.images["immich-server"])
+
+        // One port map for every service: each guest port with its real port, sorted, internal ones on loopback.
+        val portMap = immich.ports.toSortedMap().map { (guest, a) -> PortMapping(guest, a.real, loopback = guest != 2283) }
+        assertEquals(listOf(2283, 3003, 5432, 6379), portMap.map { it.guest })
+        assertEquals(PortMapping(2283, 2283, false), portMap.first())
+        for (s in def.services) assertEquals(s.name, portMap, s.portMap)
+
+        assertEquals(ComposeCore.hostsFile(project), def.hosts)
+        assertTrue(def.hosts!!.lines().any { it.startsWith("127.0.0.1 ") && "immich_postgres" in it.split(' ') && "database" in it.split(' ') })
+        assertEquals("oci", def.update.kind)
+        assertEquals(
+            mapOf("immich-machine-learning" to "ghcr.io/immich-app/immich-machine-learning:release",
+                "immich-server" to "ghcr.io/immich-app/immich-server:release"),
+            def.update.follow,
+        )
+
+        val ml = def.services.single { it.name == "immich-machine-learning" }
+        assertEquals(listOf("python", "-m", "immich_ml"), ml.cmd)
+        assertEquals("/usr/src", ml.workdir)
+        assertNull(ml.run)
+        val server = def.services.single { it.name == "immich-server" }
+        assertNull(server.cmd); assertNull(server.run); assertNull(server.workdir)
+        assertEquals(emptyList<String>(), server.wrap)
+        assertEquals(listOf("@data/files/library" to "/data"), server.binds)
+        val database = def.services.single { it.name == "database" }
+        val pg = adaptations.single { it.family == "postgres" }
+        assertTrue(database.sysvipc)
+        assertEquals(listOf("-c", "dynamic_shared_memory_type=mmap"), database.args)
+        assertEquals(pg.wrap, database.wrap)
+        assertEquals("postgres", database.env["POSTGRES_PASSWORD"])
+
+        // A stored entry whose project is refused is skipped and logged; built-ins and image modules stay.
+        val refused = immichCompose("custom-refused").first.copy(compose = "services:\n  web:\n    build: .\n")
+        ComposeAppsCore.save(f, listOf(refused, immich))
+        val logs = ArrayList<String>()
+        assertEquals(builtin.map { it.id } + listOf("custom-kuma", "custom-immich"), CustomCatalog.get(f, builtin, logs::add, adaptations = adaptations).map { it.id })
+        assertTrue(logs.toString(), logs.single().contains("custom-refused") && logs.single().contains("build_only"))
+        assertEquals(builtin.map { it.id } + "custom-kuma", Apps.merge(builtin, listOf(custom("custom-kuma")), listOf(refused), adaptations).map { it.id })
+    }
+
+    @Test fun aComposeEntryThatCannotBeTranslatedIsSkippedAndLogged() {
+        val builtin = Apps.parse(catalogFile().readText())
+        val kuma = custom("custom-kuma")
+        val (immich, _) = immichCompose()
+        val noPin = immichCompose("custom-nopin").first.let { it.copy(pins = it.pins - "ghcr.io/immich-app/immich-server:release") }
+        val noPort = immichCompose("custom-noport").first.copy(uiPort = 9999)
+        // An id a built-in or an image module already has never replaces it.
+        val clashes = listOf(immichCompose("custom-kuma").first, immichCompose("immich").first)
+        val logs = ArrayList<String>()
+        val merged = Apps.merge(builtin, listOf(kuma), listOf(noPin, immich, noPort) + clashes, adaptations, logs::add)
+        assertEquals(builtin.map { it.id } + listOf("custom-kuma", "custom-immich"), merged.map { it.id })
+        assertFalse(merged.single { it.id == "custom-kuma" }.compose)
+        assertFalse(merged.single { it.id == "immich" }.compose)
+        assertEquals(4, logs.size)
+        for (id in listOf("custom-nopin", "custom-noport", "custom-kuma", "immich")) assertTrue("$id in $logs", logs.any { "module $id skipped" in it })
+        // Without compose entries the merge is what it was.
+        assertEquals(builtin.map { it.id } + "custom-kuma", Apps.merge(builtin, listOf(kuma)).map { it.id })
+    }
+
     @Test fun internalPortListCoversThePortsBuiltInScriptsUse() {
         val text = catalogFile().readText()
         // 5432 never appears in apps.json: it is the implicit default port of immich's "postgres" service.

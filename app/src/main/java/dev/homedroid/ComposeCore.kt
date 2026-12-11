@@ -119,7 +119,8 @@ object ComposeCore {
         is YScalar -> !v.isNull && v.value.isNotEmpty()
         null -> false
     }
-    private fun fileKey(name: String): String {
+    /** The key an env file is looked up by: `./x` and `x` are the same file. */
+    internal fun fileKey(name: String): String {
         var s = name.trim()
         while (s.startsWith("./")) s = s.substring(2)
         return s

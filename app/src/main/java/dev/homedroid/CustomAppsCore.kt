@@ -1,6 +1,7 @@
 package dev.homedroid
 
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -13,14 +14,23 @@ class CustomApp(
     val command: List<String>, val size: String,
 )
 
-/** Model, validation and storage of user-defined image modules, kept free of Android so it can be tested. */
+/**
+ * Model, validation and storage of user-defined image modules, kept free of Android so it can be
+ * tested. Compose modules ([ComposeAppsCore]) share the file and its reader and writer.
+ */
 object CustomAppsCore {
     const val FILE = "custom-apps.json"
     /** Where [save] moves a [FILE] that is not a JSON array before it writes a new one. */
     const val BROKEN_SUFFIX = ".broken"
     const val ID_PREFIX = "custom-"
     const val FILES_DIR = "files"
+    /** The most custom modules, image and compose together. */
     const val MAX_APPS = 32
+    /**
+     * The refusal of an entry that belongs to the other parser: an image module has no `kind`, a
+     * compose module has `"kind": "compose"`. Loaders pass over it without a log line.
+     */
+    const val KIND_OTHER = "kind_other"
     /**
      * Ports built-in modules use besides their web UI port, hardcoded in their scripts: AdGuard
      * Home's DNS (1053, and 8443/8853 once encrypted DNS is set up), Fireshare's server (5010),
@@ -88,19 +98,33 @@ object CustomAppsCore {
     }
 
     fun fromJson(o: JSONObject): CustomApp {
-        val id = o.opt("id") as? String ?: ""
-        if (!ID.matches(id)) throw Invalid("id_bad")
-        val name = (o.opt("name") as? String ?: "").trim()
-        if (name.isEmpty() || name.length > MAX_NAME || name.any { it.isISOControl() }) throw Invalid("name_bad")
+        if (o.has("kind")) throw Invalid(KIND_OTHER)
+        val id = readId(o)
+        val name = readName(o)
         val image = o.opt("image") as? String ?: throw Invalid("ref_bad")
         checkRef(image)
         val port = port(o.opt("port"))
         val web = port != null && o.optBoolean("web", false)
         return CustomApp(id, name, image, port, web, volumes(o.opt("volumes")), env(o.opt("env")),
-            command(o.opt("command")), size(o.opt("size")))
+            command(o.opt("command")), readSize(o.opt("size")))
     }
 
-    private fun size(v: Any?): String {
+    /** The `id` of a stored module of either kind; throws [Invalid] `id_bad`. */
+    internal fun readId(o: JSONObject): String {
+        val id = o.opt("id") as? String ?: ""
+        if (!ID.matches(id)) throw Invalid("id_bad")
+        return id
+    }
+
+    /** The trimmed `name` of a stored module of either kind; throws [Invalid] `name_bad`. */
+    internal fun readName(o: JSONObject): String {
+        val name = (o.opt("name") as? String ?: "").trim()
+        if (name.isEmpty() || name.length > MAX_NAME || name.any { it.isISOControl() }) throw Invalid("name_bad")
+        return name
+    }
+
+    /** A stored size label, "" when absent; throws [Invalid] `size_bad`. */
+    internal fun readSize(v: Any?): String {
         if (v == null || v == JSONObject.NULL) return ""
         if (v !is String || v.length > MAX_SIZE) throw Invalid("size_bad")
         return v
@@ -162,7 +186,31 @@ object CustomAppsCore {
     }
 
     /** Never throws: a missing or damaged file means no custom modules, and bad entries are skipped. */
-    fun load(file: File, log: (String) -> Unit = {}): List<CustomApp> {
+    fun load(file: File, log: (String) -> Unit = {}): List<CustomApp> = readEntries(file, log, ::fromJson) { it.id }
+
+    /**
+     * Writes [apps], then every entry of the old file that does not parse as a valid [CustomApp]
+     * (a compose module, a hand edit, or an entry from an older or newer Homedroid), unchanged:
+     * [load] skips those, so they are not in [apps], but they may still own an installed module,
+     * data and an image. A kept entry with the id of one of [apps] is dropped. A file that is not a
+     * JSON array is moved to [BROKEN_SUFFIX] first. Writes beside the target and renames, so a
+     * crash never leaves half a file.
+     */
+    fun save(file: File, apps: List<CustomApp>, log: (String) -> Unit = {}) =
+        writeEntries(file, apps.map(::toJson), ::fromJson, log)
+
+    /**
+     * Ids of the entries [save] keeps without loading them, compose modules among them; a new
+     * module must not reuse one.
+     */
+    fun preservedIds(file: File): Set<String> = keptEntries(file, ::fromJson).orEmpty().mapNotNullTo(HashSet(), ::rawId)
+
+    /**
+     * The entries of [file] that [parse] accepts, in file order, at most [MAX_APPS], the first of
+     * each id. Never throws: a missing or damaged file gives none. An entry [parse] refuses is
+     * logged and skipped, except one of the other kind ([KIND_OTHER]).
+     */
+    internal fun <T> readEntries(file: File, log: (String) -> Unit, parse: (JSONObject) -> T, id: (T) -> String): List<T> {
         val array = try {
             if (!file.isFile) return emptyList()
             JSONArray(file.readText())
@@ -170,50 +218,48 @@ object CustomAppsCore {
             log("${file.name}: unreadable (${e.javaClass.simpleName})")
             return emptyList()
         }
-        val out = ArrayList<CustomApp>()
+        val out = ArrayList<T>()
         for (i in 0 until array.length()) {
             if (out.size >= MAX_APPS) { log("${file.name}: more than $MAX_APPS entries, ignoring the rest"); break }
-            val app = try {
-                fromJson(array.optJSONObject(i) ?: throw Invalid("not_object"))
+            val item = try {
+                parse(array.optJSONObject(i) ?: throw Invalid("not_object"))
             } catch (e: Invalid) {
-                log("${file.name}: entry $i skipped (${e.code})")
+                if (e.code != KIND_OTHER) log("${file.name}: entry $i skipped (${e.code})")
+                continue
+            } catch (e: JSONException) {
+                log("${file.name}: entry $i skipped (${e.javaClass.simpleName})")
                 continue
             }
-            if (out.any { it.id == app.id }) { log("${file.name}: entry $i skipped (duplicate ${app.id})"); continue }
-            out += app
+            if (out.any { id(it) == id(item) }) { log("${file.name}: entry $i skipped (duplicate ${id(item)})"); continue }
+            out += item
         }
         return out
     }
 
     /**
-     * Writes [apps], then every entry of the old file that does not parse as a valid [CustomApp]
-     * (hand-edited, or from an older or newer Homedroid), unchanged: [load] skips those, so they are
-     * not in [apps], but they may still own an installed module, data and an image. A kept entry with
-     * the id of one of [apps] is dropped. A file that is not a JSON array is moved to [BROKEN_SUFFIX]
-     * first. Writes beside the target and renames, so a crash never leaves half a file.
+     * The writer behind both savers: [entries] (each with its `id`), then every entry of the old
+     * file that [parse] refuses, unchanged and in file order. A kept entry with the id of one of
+     * [entries] is dropped. See [save].
      */
-    fun save(file: File, apps: List<CustomApp>, log: (String) -> Unit = {}) {
+    internal fun writeEntries(file: File, entries: List<JSONObject>, parse: (JSONObject) -> Any, log: (String) -> Unit) {
         file.absoluteFile.parentFile?.mkdirs()
-        val kept = keptEntries(file) ?: run {
+        val kept = keptEntries(file, parse) ?: run {
             val broken = File(file.path + BROKEN_SUFFIX)
             broken.delete()
             if (!file.renameTo(broken)) throw IOException("cannot move ${file.name} aside")
             log("${file.name}: not a JSON array; moved to ${broken.name} and written afresh")
             emptyList()
         }
-        val ids = apps.mapTo(HashSet()) { it.id }
-        val out = JSONArray(apps.map { toJson(it) })
+        val ids = entries.mapNotNullTo(HashSet(), ::rawId)
+        val out = JSONArray(entries)
         kept.filter { rawId(it) !in ids }.forEach { out.put(it) }
         val tmp = File(file.path + ".tmp")
         tmp.writeText(out.toString())
         if (!tmp.renameTo(file)) throw IOException("cannot replace ${file.name}")
     }
 
-    /** Ids of the entries [save] keeps without loading them; a new module must not reuse one. */
-    fun preservedIds(file: File): Set<String> = keptEntries(file).orEmpty().mapNotNullTo(HashSet(), ::rawId)
-
-    /** Entries of [file] that do not parse as a valid [CustomApp], in file order; null when the file is not a JSON array. */
-    private fun keptEntries(file: File): List<Any>? {
+    /** Entries of [file] that [parse] refuses, in file order; null when the file is not a JSON array. */
+    private fun keptEntries(file: File, parse: (JSONObject) -> Any): List<Any>? {
         if (!file.isFile) return emptyList()
         val array = try {
             JSONArray(file.readText())
@@ -221,7 +267,7 @@ object CustomAppsCore {
             return null
         }
         return (0 until array.length()).map { array.get(it) }.filter { entry ->
-            entry !is JSONObject || try { fromJson(entry); false } catch (e: Exception) { true }
+            entry !is JSONObject || try { parse(entry); false } catch (e: Exception) { true }
         }
     }
 
