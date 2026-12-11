@@ -314,6 +314,49 @@ function inspectCustom(ref) {
   return {image: ref, name: customName(ref), ports: info.ports, port: info.ports[0] ?? null, volumes: info.volumes, env: info.env, size: info.size, warnings};
 }
 
+/** The services every compose Check knows, as an Immich file names them; redis and database get adaptations. */
+const COMPOSE_SERVICES = [
+  {name: 'immich-server', image: 'ghcr.io/immich-app/immich-server:release', hex: '4f2a', size: '≈ 520 MB', adapted: false, guest: 2283, published: true},
+  {name: 'immich-machine-learning', image: 'ghcr.io/immich-app/immich-machine-learning:release', hex: '9c1e', size: '≈ 1.2 GB', adapted: false, guest: 3003},
+  {name: 'redis', image: 'docker.io/valkey/valkey:8-bookworm', hex: 'b7d3', size: '≈ 40 MB', adapted: true, guest: 6379},
+  {name: 'database', image: 'ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0', hex: 'e05a', size: '≈ 180 MB', adapted: true, guest: 5432},
+];
+/**
+ * The compose Check report (ComposeAppsCore.Report.json) for any compose text: the Immich services above,
+ * with port 2283 replaced (the built-in Immich module holds it) and the /etc/localtime binding skipped.
+ * A service with build: and no image is a build_only refusal; an env_file without a text a refused
+ * env_file_missing. [name] is the module's own name when an edit checks again.
+ */
+function composeReport(compose, files = {}, name = null) {
+  const text = String(compose), lines = [];
+  const lineOf = needle => { const i = text.indexOf(needle); return i < 0 ? 1 : text.slice(0, i).split('\n').length; };
+  if (!/^services:/m.test(text)) {
+    return {ok: false, name: '', size: '', files: ['.env'], services: [], lines: [{level: 'refuse', code: 'no_services', line: 1, service: null, params: {}}],
+      ports: [], uiPort: null, pins: {}};
+  }
+  const envFiles = ['.env', ...new Set([...text.matchAll(/env_file:\s*\[?\s*["']?(?:\.\/)?([\w.-]+)/g)].map(m => m[1]))];
+  for (const file of envFiles.slice(1)) {
+    if (!files[file]) lines.push({level: 'refuse', code: 'env_file_missing', line: lineOf(`env_file: ${file}`), service: 'immich-server', params: {file}});
+  }
+  if (text.includes('/etc/localtime')) lines.push({level: 'info', code: 'localtime_skipped', line: lineOf('/etc/localtime'), service: 'immich-server', params: {}});
+  lines.push({level: 'warn', code: 'port_replaced', line: lineOf('2283:2283'), service: 'immich-server', params: {wanted: '2283', real: '21000', owner: 'Immich'}});
+  const services = COMPOSE_SERVICES.map(s => ({name: s.name, image: s.image, pinned: `${s.image.slice(0, s.image.lastIndexOf(':'))}@sha256:${s.hex.repeat(16)}`,
+    size: s.size, adapted: s.adapted}));
+  const built = /^ {2}([\w.-]+):\s*\n {4}build:/m.exec(text);
+  if (built) {
+    services.push({name: built[1], image: null, pinned: null, size: null, adapted: false});
+    lines.push({level: 'refuse', code: 'build_only', line: lineOf(built[0]) + 1, service: built[1], params: {}});
+  }
+  let internal = 20000;
+  const ports = COMPOSE_SERVICES.map(s => ({guest: s.guest, real: s.published ? 21000 : internal++, wanted: s.published ? s.guest : null,
+    published: !!s.published, loopback: !s.published, service: s.name}));
+  return {
+    ok: !lines.some(l => l.level === 'refuse'), name: name ?? (/^name:\s*(\S+)/m.exec(text)?.[1] || COMPOSE_SERVICES[0].name), size: '≈ 1.9 GB',
+    files: envFiles, services, lines, ports, uiPort: 2283,
+    pins: Object.fromEntries(services.filter(s => s.pinned).map(s => [s.image, {digest: s.pinned, follow: true}])),
+  };
+}
+
 /** Service [name] is mid-halt and still visible until [stoppingUntil] expires. */
 function isStopping(p, name) {
   const s = p.svc[name];
@@ -521,7 +564,8 @@ function modules(p) {
     const shared = def.storage?.shared ? p.apps.filter(x => x !== a && x.installed && x.def.storage?.shared === def.storage.shared).map(x => x.def.name) : [];
     const o = {id: def.id, name: def.name, description: def.description, port: def.port, openable: def.openable !== false, size: def.size || '', kind: 'app',
       installed: a.installed, enabled: a.enabled, hasConnection: a.installed && !!def.connection, storageLabel: def.storage?.label ?? null, storageDir: a.storageDir, sharedWith: shared};
-    if (def.custom) { o.custom = true; o.image = def.image; }
+    // A compose module has no image; its service count is the length of services.
+    if (def.compose) { o.custom = true; o.compose = true; } else if (def.custom) { o.custom = true; o.image = def.image; }
     o.setupNotice = a.installed && !!def.setupNotice && !a.setupNoticeDismissed;
     if (a.installed) o.update = a.update || {status: 'unknown', installedVersion: null, availableVersion: null, error: null, checkedAt: Math.floor(now() / 1000)};
     if (a.installed && a.enabled && def.authSetup && a.loginPending) {
@@ -823,5 +867,5 @@ module.exports = {
   tailscaleServeRoutes, tailscaleRouteConflicts, saveAppRoutes, FUNNEL_PORTS,
   aiJson, aiModels, aiAlias, routinesJson, nextRun, wolJson, batteryGuardJson, maskUrl, networkJson, cameraJson, cameraState, updateJson,
   frame, pcm, wav, crc32, serviceNames,
-  customRefCode, inspectCustom, splitCommand, joinCommand,
+  customRefCode, inspectCustom, splitCommand, joinCommand, composeReport,
 };

@@ -227,6 +227,19 @@ pre { margin: 0; background: var(--code); border-radius: var(--r-sm); padding: 1
 @media (max-width: 520px) {
   .seg[data-mc-presets] button { font-size: calc(12px * var(--fs)); padding: 6px 4px; }
 }
+/* The compose Check report: one block per service, its lines marked by level. */
+.cm-report { display: flex; flex-direction: column; gap: 12px; }
+.cm-svc { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-sm); min-width: 0; }
+.cm-svc-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.cm-svc-head .mono { overflow-wrap: anywhere; color: var(--muted); }
+.cm-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.cm-line { display: flex; align-items: baseline; gap: 8px; font-size: calc(12.5px * var(--fs)); overflow-wrap: anywhere; }
+.cm-at { flex: none; color: var(--muted); white-space: nowrap; }
+.cm-mark { flex: none; width: 1.2em; text-align: center; font-weight: 700; }
+.cm-mark[data-level="refuse"] { color: var(--bad); }
+.cm-mark[data-level="warn"] { color: var(--warn); }
+.cm-mark[data-level="info"] { color: var(--accent); }
+.cm-mark[data-level="ok"] { color: var(--ok); }
 .hist { max-height: 360px; overflow: auto; }
 .hist .item { min-height: 0; padding: 6px 16px; gap: 10px; }
 .hist .item .mono { white-space: pre-wrap; word-break: break-all; }
@@ -3480,6 +3493,96 @@ const customModuleCopy = {
     errBusy: 'Another install is running. Try again when it finishes.',
     errInstalled: 'Remove the module before you delete it.',
     errDeleteFailed: 'The module was deleted, but some of its files could not be removed.',
+    tabCompose: 'Compose', composeTitle: 'Add a compose project',
+    composeHint: 'Paste a docker-compose file. Its services become one module.',
+    composeEnvHint: 'Optional: the variables the compose file uses, one KEY=value per line.',
+    composeFileHint: 'An env file the compose file names.',
+    composeStale: 'You changed the files after the check. Check again.',
+    composeOpen: 'Open button', composeOpenNone: 'No Open button', composeOpenHint: 'The published port the Open button and domains use.',
+    composeOpenOption: '{guest} · {service} (on {real})', composePublished: 'Port {guest} is reachable on {real}.',
+    composePinned: 'pinned {digest}', composeAdapted: 'adapted for Android', composeProject: 'Whole file',
+    composeLine: 'line {line}', composeFileLine: '{file}, line {line}',
+    levelRefuse: 'Refused', levelWarn: 'Warning', levelInfo: 'Note', levelOk: 'Ready',
+    composeNetwork: 'Services are reachable from your network on their published ports.',
+    composeTrust: 'Homedroid does not review these images, and they can read the data of other modules on this phone.',
+    composeServices: {one: 'compose · {count} service', other: 'compose · {count} services'},
+    ownerLow: 'Android does not let apps use ports below 1024', ownerReserved: 'reserved for internal ports',
+    errComposeRefused: 'The compose file has problems that keep it from being added. Check it again.',
+    errTooBig: 'The compose file may be up to 64 KiB and each env file up to 16 KiB.',
+    errFilesBad: 'The compose file and up to 8 env files must be text, with relative file names.',
+    errPinsBad: 'The image pins are not valid. Check the file again.',
+    errUiPort: 'Choose a published port of the compose file for the Open button, or none.',
+    errComposeBad: 'The compose module could not be prepared. Check it again.',
+    // Report lines by ComposeCore.CODES code, filled from the line's params.
+    composeCodes: {
+      yaml_alias: 'An alias names an anchor that is not defined.',
+      yaml_complex_key: 'Complex mapping keys are not supported.',
+      yaml_dup_key: 'This key appears twice.',
+      yaml_indent: 'The indentation is not valid here.',
+      yaml_multidoc: 'Only one YAML document is supported; remove the extra ---.',
+      yaml_syntax: 'The YAML is not valid here.',
+      yaml_tab: 'Tabs cannot be used for indentation; use spaces.',
+      yaml_tag: 'YAML tags such as !!str are not supported.',
+      yaml_too_big: 'The compose file is too big.',
+      yaml_too_deep: 'The compose file is nested too deeply.',
+      yaml_too_many_nodes: 'The compose file has too many values, counting aliases too.',
+      yaml_unterminated: 'A quote or bracket that starts here is never closed.',
+      var_required: 'Required variable {name} is not set.',
+      var_syntax: 'A variable reference here is not valid.',
+      env_syntax: 'This env file line is not valid; use KEY=value.',
+      env_file_missing: 'The env file {file} is missing. Paste it in its box.',
+      no_services: 'No installable services: the file needs at least one service with an image that is not skipped.',
+      too_many_services: 'A compose module can have up to 8 services.',
+      build_only: 'build: is not supported. Remove this service or give it an image.',
+      docker_socket: 'The Docker socket cannot be mounted; Homedroid has no Docker.',
+      platform_mismatch: 'This service asks for platform {platform}, which this phone cannot run.',
+      one_shot: 'Waiting for a service to finish (service_completed_successfully) is not supported.',
+      extends: 'extends: is not supported. Copy the settings into this service.',
+      include: 'include: is not supported. Paste the included services into this file.',
+      depends_cycle: 'The depends_on entries form a loop.',
+      depends_unknown: 'depends_on names {name}, which is not a service in this file.',
+      name_bad: 'This name is not valid.',
+      name_clash: 'This service name becomes the same as {name}. Rename one of them.',
+      image_bad: 'The image is missing or is not a valid image reference.',
+      command_bad: 'The command or entrypoint is not valid.',
+      port_bad: 'This port entry is not valid.',
+      port_range_big: 'A port range can have up to 16 ports.',
+      port_twice: 'Port {port} is used twice in this module.',
+      volume_bad: 'This volume entry is not valid.',
+      volume_undeclared: 'Volume {name} is not declared under the top-level volumes:.',
+      volumes_from: 'volumes_from: is not supported. List the volumes on this service.',
+      secret_source: 'Secret or config {name} needs a top-level definition with file:.',
+      build_ignored: 'build: is ignored; the image is used.',
+      privileged: 'privileged: is ignored; Homedroid cannot grant it.',
+      cap_add: 'cap_add: is ignored; Homedroid cannot grant capabilities.',
+      devices: 'devices: is ignored; Homedroid cannot pass devices through.',
+      sysctls: 'sysctls: is ignored; Homedroid cannot change kernel settings.',
+      security_opt: 'security_opt: is ignored.',
+      network_none: 'network_mode: none is ignored; the service shares the module network.',
+      host_path_rerooted: '{path} is kept in the module folder as {to}.',
+      system_path_skipped: '{path} is not mounted; system folders of the phone are not shared.',
+      replicas: 'Only one copy of each service runs; replicas and scale are ignored.',
+      ignored_key: '{key} is ignored.',
+      localtime_skipped: 'The /etc/localtime binding is skipped; the image uses its own time zone data.',
+      tmpfs_skipped: 'tmpfs is skipped; the folder stays a normal folder.',
+      readonly_ignored: 'Read-only is ignored here; the files stay writable.',
+      profile_skipped: 'This service is in a profile and is skipped.',
+      var_unset: 'Variable {name} is not set and reads as empty.',
+      ports_exhausted: 'No free port for {port}.',
+      port_replaced: 'Port {wanted} is not available ({owner}); port {real} is used instead.',
+      adapt_skipped: 'The entrypoint is overridden, so the Android adaptation for this database is skipped.',
+      cache_no_password: 'This cache has no password. Other apps on the phone can reach it.',
+      db_latest: 'The database follows latest or no tag. A new major version cannot read the old data; pin a version.',
+      db_trust: 'POSTGRES_HOST_AUTH_METHOD=trust: any app on the phone can connect without a password.',
+      inspect_no_arch: 'The image has no version for the CPU of this phone.',
+      inspect_not_found: 'The registry has no such image or version.',
+      inspect_auth_required: 'The registry did not find this image, or it needs a login. Only public images can be added.',
+      inspect_layer_unsupported: 'The image uses a layer format Homedroid cannot unpack.',
+      inspect_network: 'Could not reach the registry. Check the connection and try again.',
+      inspect_try_later: 'The registry is busy. Try again later.',
+      init_entrypoint: 'The image starts with /init, an init system that probably will not start here. Set a command or entrypoint.',
+      big_image: 'This image is large; heavy for a phone.',
+    },
   },
   'pt-BR': {
     addImage: 'Adicionar imagem', badge: 'Personalizado', edit: 'Editar', delete: 'Excluir', cancel: 'Cancelar',
@@ -3527,6 +3630,95 @@ const customModuleCopy = {
     errBusy: 'Outra instalação está em andamento. Tente de novo quando ela terminar.',
     errInstalled: 'Remova o módulo antes de excluí-lo.',
     errDeleteFailed: 'O módulo foi excluído, mas alguns dos arquivos dele não puderam ser removidos.',
+    tabCompose: 'Compose', composeTitle: 'Adicionar um projeto compose',
+    composeHint: 'Cole um arquivo docker-compose. Os serviços dele viram um único módulo.',
+    composeEnvHint: 'Opcional: as variáveis que o arquivo compose usa, uma KEY=valor por linha.',
+    composeFileHint: 'Um arquivo env citado pelo arquivo compose.',
+    composeStale: 'Você alterou os arquivos depois da verificação. Verifique de novo.',
+    composeOpen: 'Botão Abrir', composeOpenNone: 'Sem botão Abrir', composeOpenHint: 'A porta publicada usada pelo botão Abrir e pelos domínios.',
+    composeOpenOption: '{guest} · {service} (em {real})', composePublished: 'A porta {guest} fica acessível em {real}.',
+    composePinned: 'fixada em {digest}', composeAdapted: 'adaptado para Android', composeProject: 'Arquivo inteiro',
+    composeLine: 'linha {line}', composeFileLine: '{file}, linha {line}',
+    levelRefuse: 'Recusado', levelWarn: 'Aviso', levelInfo: 'Observação', levelOk: 'Pronto',
+    composeNetwork: 'Os serviços ficam acessíveis na sua rede pelas portas publicadas.',
+    composeTrust: 'O Homedroid não revisa estas imagens, e elas podem ler os dados de outros módulos neste celular.',
+    composeServices: {one: 'compose · {count} serviço', many: 'compose · {count} serviços', other: 'compose · {count} serviços'},
+    ownerLow: 'o Android não permite que apps usem portas abaixo de 1024', ownerReserved: 'reservada para portas internas',
+    errComposeRefused: 'O arquivo compose tem problemas que impedem a adição. Verifique-o de novo.',
+    errTooBig: 'O arquivo compose pode ter até 64 KiB, e cada arquivo env até 16 KiB.',
+    errFilesBad: 'O arquivo compose e até 8 arquivos env precisam ser texto, com nomes de arquivo relativos.',
+    errPinsBad: 'As fixações de imagem não são válidas. Verifique o arquivo de novo.',
+    errUiPort: 'Escolha uma porta publicada do arquivo compose para o botão Abrir, ou nenhuma.',
+    errComposeBad: 'Não foi possível preparar o módulo compose. Verifique-o de novo.',
+    composeCodes: {
+      yaml_alias: 'Um alias cita uma âncora que não foi definida.',
+      yaml_complex_key: 'Chaves de mapeamento complexas não são aceitas.',
+      yaml_dup_key: 'Esta chave aparece duas vezes.',
+      yaml_indent: 'A indentação não é válida aqui.',
+      yaml_multidoc: 'Só um documento YAML é aceito; remova o --- extra.',
+      yaml_syntax: 'O YAML não é válido aqui.',
+      yaml_tab: 'Tabulações não podem ser usadas na indentação; use espaços.',
+      yaml_tag: 'Tags YAML como !!str não são aceitas.',
+      yaml_too_big: 'O arquivo compose é grande demais.',
+      yaml_too_deep: 'O arquivo compose tem aninhamento profundo demais.',
+      yaml_too_many_nodes: 'O arquivo compose tem valores demais, contando também os aliases.',
+      yaml_unterminated: 'Uma aspa ou um colchete aberto aqui nunca é fechado.',
+      var_required: 'A variável obrigatória {name} não está definida.',
+      var_syntax: 'Uma referência de variável aqui não é válida.',
+      env_syntax: 'Esta linha do arquivo env não é válida; use KEY=valor.',
+      env_file_missing: 'O arquivo env {file} está faltando. Cole-o na caixa dele.',
+      no_services: 'Nenhum serviço instalável: o arquivo precisa de pelo menos um serviço com imagem que não seja ignorado.',
+      too_many_services: 'Um módulo compose pode ter até 8 serviços.',
+      build_only: 'build: não é aceito. Remova este serviço ou dê uma imagem a ele.',
+      docker_socket: 'O socket do Docker não pode ser montado; o Homedroid não tem Docker.',
+      platform_mismatch: 'Este serviço pede a plataforma {platform}, que este celular não executa.',
+      one_shot: 'Esperar um serviço terminar (service_completed_successfully) não é aceito.',
+      extends: 'extends: não é aceito. Copie as configurações para este serviço.',
+      include: 'include: não é aceito. Cole os serviços incluídos neste arquivo.',
+      depends_cycle: 'As entradas de depends_on formam um ciclo.',
+      depends_unknown: 'depends_on cita {name}, que não é um serviço deste arquivo.',
+      name_bad: 'Este nome não é válido.',
+      name_clash: 'O nome deste serviço fica igual a {name}. Renomeie um deles.',
+      image_bad: 'A imagem está faltando ou não é uma referência de imagem válida.',
+      command_bad: 'O command ou o entrypoint não é válido.',
+      port_bad: 'Esta entrada de porta não é válida.',
+      port_range_big: 'Um intervalo de portas pode ter até 16 portas.',
+      port_twice: 'A porta {port} é usada duas vezes neste módulo.',
+      volume_bad: 'Esta entrada de volume não é válida.',
+      volume_undeclared: 'O volume {name} não está declarado no volumes: de nível superior.',
+      volumes_from: 'volumes_from: não é aceito. Liste os volumes neste serviço.',
+      secret_source: 'O secret ou config {name} precisa de uma definição de nível superior com file:.',
+      build_ignored: 'build: é ignorado; a imagem é usada.',
+      privileged: 'privileged: é ignorado; o Homedroid não pode concedê-lo.',
+      cap_add: 'cap_add: é ignorado; o Homedroid não pode conceder capabilities.',
+      devices: 'devices: é ignorado; o Homedroid não pode repassar dispositivos.',
+      sysctls: 'sysctls: é ignorado; o Homedroid não pode alterar configurações do kernel.',
+      security_opt: 'security_opt: é ignorado.',
+      network_none: 'network_mode: none é ignorado; o serviço compartilha a rede do módulo.',
+      host_path_rerooted: '{path} fica na pasta do módulo como {to}.',
+      system_path_skipped: '{path} não é montado; pastas de sistema do celular não são compartilhadas.',
+      replicas: 'Só uma cópia de cada serviço é executada; replicas e scale são ignorados.',
+      ignored_key: '{key} é ignorado.',
+      localtime_skipped: 'O vínculo de /etc/localtime é ignorado; a imagem usa os próprios dados de fuso horário.',
+      tmpfs_skipped: 'tmpfs é ignorado; a pasta continua sendo uma pasta comum.',
+      readonly_ignored: 'Somente leitura é ignorado aqui; os arquivos continuam graváveis.',
+      profile_skipped: 'Este serviço está em um profile e é ignorado.',
+      var_unset: 'A variável {name} não está definida e fica vazia.',
+      ports_exhausted: 'Nenhuma porta livre para {port}.',
+      port_replaced: 'A porta {wanted} não está disponível ({owner}); a porta {real} é usada no lugar.',
+      adapt_skipped: 'O entrypoint foi substituído, então a adaptação para Android deste banco de dados é ignorada.',
+      cache_no_password: 'Este cache não tem senha. Outros apps do celular podem acessá-lo.',
+      db_latest: 'O banco de dados segue latest ou não tem tag. Uma nova versão principal não consegue ler os dados antigos; fixe uma versão.',
+      db_trust: 'POSTGRES_HOST_AUTH_METHOD=trust: qualquer app do celular pode se conectar sem senha.',
+      inspect_no_arch: 'A imagem não tem versão para a CPU deste celular.',
+      inspect_not_found: 'O registro não tem essa imagem ou versão.',
+      inspect_auth_required: 'O registro não encontrou esta imagem, ou ela exige login. Só é possível adicionar imagens públicas.',
+      inspect_layer_unsupported: 'A imagem usa um formato de camada que o Homedroid não consegue descompactar.',
+      inspect_network: 'Não foi possível acessar o registro. Verifique a conexão e tente de novo.',
+      inspect_try_later: 'O registro está ocupado. Tente mais tarde.',
+      init_entrypoint: 'A imagem inicia com /init, um sistema de init que provavelmente não vai iniciar aqui. Defina um command ou entrypoint.',
+      big_image: 'Esta imagem é grande; pesada para um celular.',
+    },
   },
   ar: {
     addImage: 'إضافة صورة حاوية', badge: 'مخصّصة', edit: 'تعديل', delete: 'حذف', cancel: 'إلغاء',
@@ -3574,13 +3766,107 @@ const customModuleCopy = {
     errBusy: 'هناك تثبيت آخر قيد التشغيل. حاول مرة أخرى عند انتهائه.',
     errInstalled: 'أزل الوحدة قبل حذفها.',
     errDeleteFailed: 'حُذفت الوحدة، لكن تعذّرت إزالة بعض ملفاتها.',
+    tabCompose: 'Compose', composeTitle: 'إضافة مشروع compose',
+    composeHint: 'الصق ملف docker-compose. تصبح خدماته وحدة واحدة.',
+    composeEnvHint: 'اختياري: المتغيرات التي يستخدمها ملف compose، بصيغة KEY=value في كل سطر.',
+    composeFileHint: 'ملف env يذكره ملف compose.',
+    composeStale: 'غيّرت الملفات بعد التحقق. تحقّق مرة أخرى.',
+    composeOpen: 'زر الفتح', composeOpenNone: 'بلا زر فتح', composeOpenHint: 'المنفذ المنشور الذي يستخدمه زر الفتح والنطاقات.',
+    composeOpenOption: '{guest} · {service} (على {real})', composePublished: 'المنفذ {guest} متاح على {real}.',
+    composePinned: 'مثبّتة على {digest}', composeAdapted: 'مُكيّفة لـ Android', composeProject: 'الملف كله',
+    composeLine: 'السطر {line}', composeFileLine: '{file}، السطر {line}',
+    levelRefuse: 'مرفوض', levelWarn: 'تحذير', levelInfo: 'ملاحظة', levelOk: 'جاهز',
+    composeNetwork: 'يمكن الوصول إلى الخدمات من شبكتك عبر منافذها المنشورة.',
+    composeTrust: 'لا يراجع Homedroid هذه الصور، ويمكنها قراءة بيانات الوحدات الأخرى على هذا الهاتف.',
+    composeServices: {zero: 'compose · بلا خدمات', one: 'compose · خدمة واحدة', two: 'compose · خدمتان',
+      few: 'compose · {count} خدمات', many: 'compose · {count} خدمة', other: 'compose · {count} خدمة'},
+    ownerLow: 'لا يسمح Android للتطبيقات باستخدام المنافذ الأقل من 1024', ownerReserved: 'محجوز للمنافذ الداخلية',
+    errComposeRefused: 'في ملف compose مشكلات تمنع إضافته. تحقّق منه مرة أخرى.',
+    errTooBig: 'يمكن أن يصل حجم ملف compose إلى 64 KiB وكل ملف env إلى 16 KiB.',
+    errFilesBad: 'يجب أن يكون ملف compose وما يصل إلى 8 ملفات env نصوصًا بأسماء ملفات نسبية.',
+    errPinsBad: 'تثبيتات الصور غير صالحة. تحقّق من الملف مرة أخرى.',
+    errUiPort: 'اختر منفذًا منشورًا من ملف compose لزر الفتح، أو لا شيء.',
+    errComposeBad: 'تعذّر تجهيز وحدة compose. تحقّق منها مرة أخرى.',
+    composeCodes: {
+      yaml_alias: 'يشير اسم مستعار (alias) إلى مرساة (anchor) غير معرّفة.',
+      yaml_complex_key: 'مفاتيح الربط المعقدة غير مدعومة.',
+      yaml_dup_key: 'يتكرر هذا المفتاح مرتين.',
+      yaml_indent: 'المسافة البادئة غير صالحة هنا.',
+      yaml_multidoc: 'يُدعم مستند YAML واحد فقط؛ احذف --- الزائد.',
+      yaml_syntax: 'صيغة YAML غير صالحة هنا.',
+      yaml_tab: 'لا يمكن استخدام علامات الجدولة للمسافة البادئة؛ استخدم المسافات.',
+      yaml_tag: 'وسوم YAML مثل !!str غير مدعومة.',
+      yaml_too_big: 'ملف compose كبير جدًا.',
+      yaml_too_deep: 'التداخل في ملف compose عميق جدًا.',
+      yaml_too_many_nodes: 'يحتوي ملف compose على قيم كثيرة جدًا، مع احتساب الأسماء المستعارة.',
+      yaml_unterminated: 'علامة اقتباس أو قوس يبدأ هنا ولا يُغلق أبدًا.',
+      var_required: 'المتغير المطلوب {name} غير مضبوط.',
+      var_syntax: 'مرجع متغير هنا غير صالح.',
+      env_syntax: 'سطر ملف env هذا غير صالح؛ استخدم KEY=value.',
+      env_file_missing: 'ملف env المسمى {file} مفقود. الصقه في المربع الخاص به.',
+      no_services: 'لا توجد خدمات قابلة للتثبيت: يحتاج الملف إلى خدمة واحدة على الأقل لها صورة ولا يتم تخطيها.',
+      too_many_services: 'يمكن أن تحتوي وحدة compose على 8 خدمات على الأكثر.',
+      build_only: 'build: غير مدعوم. احذف هذه الخدمة أو أعطها صورة.',
+      docker_socket: 'لا يمكن ربط مقبس Docker؛ لا يوجد Docker في Homedroid.',
+      platform_mismatch: 'تطلب هذه الخدمة المنصة {platform}، ولا يستطيع هذا الهاتف تشغيلها.',
+      one_shot: 'انتظار انتهاء خدمة (service_completed_successfully) غير مدعوم.',
+      extends: 'extends: غير مدعوم. انسخ الإعدادات إلى هذه الخدمة.',
+      include: 'include: غير مدعوم. الصق الخدمات المضمّنة في هذا الملف.',
+      depends_cycle: 'تشكّل إدخالات depends_on حلقة.',
+      depends_unknown: 'يذكر depends_on الاسم {name}، وهو ليس خدمة في هذا الملف.',
+      name_bad: 'هذا الاسم غير صالح.',
+      name_clash: 'يصبح اسم هذه الخدمة مطابقًا لـ {name}. أعد تسمية إحداهما.',
+      image_bad: 'الصورة مفقودة أو ليست مرجع صورة صالحًا.',
+      command_bad: 'قيمة command أو entrypoint غير صالحة.',
+      port_bad: 'إدخال المنفذ هذا غير صالح.',
+      port_range_big: 'يمكن أن يضم نطاق المنافذ 16 منفذًا على الأكثر.',
+      port_twice: 'المنفذ {port} مستخدم مرتين في هذه الوحدة.',
+      volume_bad: 'إدخال وحدة التخزين هذا غير صالح.',
+      volume_undeclared: 'وحدة التخزين {name} غير معرّفة ضمن volumes: في المستوى الأعلى.',
+      volumes_from: 'volumes_from: غير مدعوم. اذكر وحدات التخزين في هذه الخدمة.',
+      secret_source: 'يحتاج secret أو config المسمى {name} إلى تعريف في المستوى الأعلى يحتوي على file:.',
+      build_ignored: 'يتم تجاهل build:؛ وتُستخدم الصورة.',
+      privileged: 'يتم تجاهل privileged:؛ لا يستطيع Homedroid منحه.',
+      cap_add: 'يتم تجاهل cap_add:؛ لا يستطيع Homedroid منح الصلاحيات.',
+      devices: 'يتم تجاهل devices:؛ لا يستطيع Homedroid تمرير الأجهزة.',
+      sysctls: 'يتم تجاهل sysctls:؛ لا يستطيع Homedroid تغيير إعدادات النواة.',
+      security_opt: 'يتم تجاهل security_opt:.',
+      network_none: 'يتم تجاهل network_mode: none؛ تشارك الخدمة شبكة الوحدة.',
+      host_path_rerooted: 'يُحفظ {path} في مجلد الوحدة باسم {to}.',
+      system_path_skipped: 'لا يتم ربط {path}؛ لا تُشارك مجلدات نظام الهاتف.',
+      replicas: 'تعمل نسخة واحدة فقط من كل خدمة؛ يتم تجاهل replicas وscale.',
+      ignored_key: 'يتم تجاهل {key}.',
+      localtime_skipped: 'تم تخطي ربط /etc/localtime؛ تستخدم الصورة بيانات المنطقة الزمنية الخاصة بها.',
+      tmpfs_skipped: 'تم تخطي tmpfs؛ يبقى المجلد مجلدًا عاديًا.',
+      readonly_ignored: 'يتم تجاهل وضع القراءة فقط هنا؛ تبقى الملفات قابلة للكتابة.',
+      profile_skipped: 'هذه الخدمة ضمن profile ويتم تخطيها.',
+      var_unset: 'المتغير {name} غير مضبوط ويُقرأ فارغًا.',
+      ports_exhausted: 'لا يوجد منفذ متاح لـ {port}.',
+      port_replaced: 'المنفذ {wanted} غير متاح ({owner})؛ ويُستخدم المنفذ {real} بدلًا منه.',
+      adapt_skipped: 'تم استبدال entrypoint، لذا تم تخطي تكييف قاعدة البيانات هذه لـ Android.',
+      cache_no_password: 'لا توجد كلمة مرور لهذه الذاكرة المؤقتة. يمكن للتطبيقات الأخرى على الهاتف الوصول إليها.',
+      db_latest: 'تتبع قاعدة البيانات latest أو لا وسم لها. لا يستطيع إصدار رئيسي جديد قراءة البيانات القديمة؛ ثبّت إصدارًا.',
+      db_trust: 'POSTGRES_HOST_AUTH_METHOD=trust: يمكن لأي تطبيق على الهاتف الاتصال دون كلمة مرور.',
+      inspect_no_arch: 'لا تتوفر لهذه الصورة نسخة لمعالج هذا الهاتف.',
+      inspect_not_found: 'لا يحتوي السجل على هذه الصورة أو هذا الإصدار.',
+      inspect_auth_required: 'لم يعثر السجل على هذه الصورة، أو أنها تتطلب تسجيل الدخول. لا يمكن إضافة إلا الصور العامة.',
+      inspect_layer_unsupported: 'تستخدم الصورة تنسيق طبقات لا يستطيع Homedroid فكّه.',
+      inspect_network: 'تعذّر الوصول إلى السجل. تحقّق من الاتصال وحاول مرة أخرى.',
+      inspect_try_later: 'السجل مشغول. حاول لاحقًا.',
+      init_entrypoint: 'تبدأ الصورة بـ /init، وهو نظام تهيئة لن يعمل هنا على الأرجح. اضبط command أو entrypoint.',
+      big_image: 'هذه الصورة كبيرة؛ ثقيلة على الهاتف.',
+    },
   },
 };
 const CUSTOM_ERRORS = {ref_bad: 'errRefBad', ref_floating: 'errRefFloating', no_arch: 'errNoArch', not_found: 'errNotFound',
   auth_required: 'errAuth', layer_unsupported: 'errLayer', network: 'errNetwork', try_later: 'errTryLater',
   name_bad: 'errName', port_bad: 'errPort', port_low: 'errPortLow', port_taken: 'errPortTaken', volume_bad: 'errVolume',
   env_bad: 'errEnv', command_bad: 'errCommand', too_many: 'errTooMany', busy: 'errBusy', installed: 'errInstalled',
-  size_bad: 'errSize', id_bad: 'errId', delete_failed: 'errDeleteFailed'};
+  size_bad: 'errSize', id_bad: 'errId', delete_failed: 'errDeleteFailed',
+  // The compose calls (ComposeModules.kt). Their name_bad is the module name, as above; the report's own
+  // name_bad line is composeCodes.name_bad.
+  compose_refused: 'errComposeRefused', too_big: 'errTooBig', files_bad: 'errFilesBad', pins_bad: 'errPinsBad',
+  ui_port_bad: 'errUiPort', compose_bad: 'errComposeBad'};
 /** Who holds a refused port when it is not a module or deployment name (CustomAppsCore.OWNER_*). */
 const CUSTOM_PORT_OWNERS = {builtin: 'ownerBuiltin', homedroid: 'ownerHomedroid', phone: 'ownerPhone'};
 const CUSTOM_WARNINGS = {no_port: 'warnNoPort', many_ports: 'warnManyPorts', low_port: 'warnLowPort',
@@ -3597,7 +3883,124 @@ function customErrorText(e, copy) {
   if (port == null || !owner) return e.message || String(e);
   return customFill(copy[key], {port, owner: Object.hasOwn(CUSTOM_PORT_OWNERS, owner) ? copy[CUSTOM_PORT_OWNERS[owner]] : owner});
 }
-const customVolumeRow = (path, copy) => `<div class="row" data-row data-custom-volume>
+/** The Image and Compose tabs of the Add image dialog; [tab] is the one shown. */
+const customTabsHtml = (tab, copy) => `<div class="tabs" role="tablist" aria-label="${esc(copy.addImage)}" style="margin:0">${
+  [['image', copy.image], ['compose', copy.tabCompose]].map(([t, label]) =>
+    `<button type="button" role="tab" aria-selected="${t === tab}" data-custom-tab="${t}">${esc(label)}</button>`).join('')}</div>`;
+/**
+ * Who holds a host port a compose service could not get: the custom module owners plus ComposeCore's
+ * OWNER_LOW (below 1024) and OWNER_RESERVED (the internal range). Any other owner is a module or
+ * service name, shown as it is.
+ */
+const COMPOSE_PORT_OWNERS = {...CUSTOM_PORT_OWNERS, low: 'ownerLow', reserved: 'ownerReserved'};
+/** Codes whose line counts in params.file when it is set (an env file), not in the compose file. */
+const COMPOSE_FILE_LINE_CODES = new Set(['env_syntax', 'var_required', 'var_syntax']);
+const COMPOSE_LEVELS = {refuse: ['✗', 'levelRefuse'], warn: ['⚠', 'levelWarn'], info: ['ⓘ', 'levelInfo'], ok: ['✓', 'levelOk']};
+/**
+ * A report line (ComposeAppsCore.linesJson) in the page language: its code's template filled from the
+ * line's params, the owner of a replaced port translated when it is a code. A param the line lacks
+ * leaves no gap; an unknown code shows itself with its params.
+ */
+function composeLineText(line, copy) {
+  const params = line.params || {};
+  if (!Object.hasOwn(copy.composeCodes, line.code)) {
+    const list = Object.entries(params).map(([k, v]) => `${k}=${v}`).join(', ');
+    return list ? `${line.code} (${list})` : String(line.code);
+  }
+  const values = {...params};
+  if (Object.hasOwn(params, 'owner')) values.owner = Object.hasOwn(COMPOSE_PORT_OWNERS, params.owner) ? copy[COMPOSE_PORT_OWNERS[params.owner]] : params.owner;
+  return copy.composeCodes[line.code].replace(/\{(\w+)\}/g, (m, k) => (Object.hasOwn(values, k) ? String(values[k]) : '')).replace(/ {2,}/g, ' ');
+}
+/** "compose · N services" in the page language, in the plural form Intl picks for [n]. */
+function composeCountText(n, locale) {
+  const forms = customModuleCopy[locale].composeServices;
+  return customFill(forms[new Intl.PluralRules(locale).select(n)] ?? forms.other, {count: n});
+}
+/**
+ * The Check report (ComposeAppsCore.Report.json) grouped per service: a mark for its worst line, its
+ * image, pin, size and adaptation, its published ports, then its lines with level and line number.
+ * Lines for the whole file come first; a service the report has no row for still gets its group.
+ */
+function composeReportHtml(report, copy) {
+  const groups = new Map([[null, {row: null, lines: []}]]);
+  for (const row of report.services || []) groups.set(row.name, {row, lines: []});
+  for (const line of report.lines || []) {
+    const key = line.service ?? null;
+    if (!groups.has(key)) groups.set(key, {row: null, lines: []});
+    groups.get(key).lines.push(line);
+  }
+  const level = l => (Object.hasOwn(COMPOSE_LEVELS, l.level) && l.level !== 'ok' ? l.level : 'info');
+  const mark = lv => `<span class="cm-mark" data-level="${lv}" role="img" aria-label="${esc(copy[COMPOSE_LEVELS[lv][1]])}" title="${esc(copy[COMPOSE_LEVELS[lv][1]])}">${COMPOSE_LEVELS[lv][0]}</span>`;
+  const lineHtml = l => {
+    const p = l.params || {}, file = COMPOSE_FILE_LINE_CODES.has(l.code) ? p.file : null;
+    const at = l.line > 0 ? customFill(file ? copy.composeFileLine : copy.composeLine, {file, line: l.line}) : '';
+    // var_required carries the compose author's own message; the phone's English default is left out.
+    const note = l.code === 'var_required' && p.message && p.message !== `${p.name} is required` ? p.message : '';
+    return `<li class="cm-line">${mark(level(l))}${at ? `<span class="cm-at">${esc(at)}</span>` : ''}<span>${esc(composeLineText(l, copy))}${note ? ` <q dir="auto">${esc(note)}</q>` : ''}</span></li>`;
+  };
+  return `<div class="cm-report">${[...groups].filter(([name, g]) => name !== null || g.lines.length).map(([name, {row, lines}]) => {
+    const worst = lines.some(l => l.level === 'refuse') ? 'refuse' : lines.some(l => l.level === 'warn') ? 'warn' : 'ok';
+    const pinned = row?.pinned ? row.pinned.slice(row.pinned.indexOf('@') + 1) : '';
+    const chips = [
+      pinned ? `<span class="chip" title="${esc(row.pinned)}">${esc(customFill(copy.composePinned, {digest: pinned.length > 19 ? `${pinned.slice(0, 19)}…` : pinned}))}</span>` : '',
+      row?.size ? `<span class="chip">${icon('download')}${esc(row.size)}</span>` : '',
+      row?.adapted ? `<span class="chip">${icon('sparkle')}${esc(copy.composeAdapted)}</span>` : '',
+    ].join('');
+    const ports = name === null ? [] : (report.ports || []).filter(p => p.published && p.service === name);
+    return `<div class="cm-svc" data-compose-service="${esc(name ?? '')}">
+        <div class="cm-svc-head">${mark(worst)}${name === null ? `<b>${esc(copy.composeProject)}</b>` : `<b dir="ltr">${esc(name)}</b>`}${row?.image ? `<span class="mono" dir="ltr">${esc(row.image)}</span>` : ''}${chips}</div>
+        ${ports.map(p => `<span class="hint">${esc(customFill(copy.composePublished, {guest: p.guest, real: p.real}))}</span>`).join('')}
+        ${lines.length ? `<ul class="cm-lines">${lines.map(lineHtml).join('')}</ul>` : ''}</div>`;
+  }).join('')}</div>`;
+}
+/**
+ * The Compose tab: compose.yaml, .env and a box per other env file the last report or the stored
+ * module names, Check, and once checked the name, Open button, size, report and notices. state:
+ * {compose, files, name, uiPort, report}; name and uiPort are undefined until the user had a report.
+ */
+function composeFormHtml(state, copy) {
+  const r = state.report, files = state.files || {};
+  // One box per file as the phone names them (ComposeCore.fileKey: ./x is x), keeping the spelling that holds text.
+  const boxes = new Map();
+  for (const name of ['.env', ...(r?.files || []), ...Object.keys(files)]) {
+    const key = name.trim().replace(/^(\.\/)+/, '');
+    if (!boxes.has(key) || (!files[boxes.get(key)] && files[name])) boxes.set(key, name);
+  }
+  // A browser drops a newline right after <textarea>, so one is written before every text.
+  const box = name => `<label class="field"><span dir="ltr">${esc(name)}</span><textarea data-compose-file="${esc(name)}" rows="4" class="mono pem" dir="ltr" spellcheck="false" autocomplete="off" autocapitalize="off">
+${esc(files[name] || '')}</textarea>
+        <span class="hint">${esc(name === '.env' ? copy.composeEnvHint : copy.composeFileHint)}</span></label>`;
+  const notice = (ic, text) => `<div class="notice">${icon(ic)}<span>${esc(text)}</span></div>`;
+  let report = '';
+  if (r) {
+    const published = (r.ports || []).filter(p => p.published), guests = published.map(p => p.guest);
+    // None chosen stays none; a choice the file no longer publishes falls back to the phone's suggestion.
+    const ui = state.uiPort === null ? null : guests.includes(state.uiPort) ? state.uiPort : r.uiPort ?? null;
+    report = `<div class="notice hidden" data-compose-stale>${icon('alert')}<span>${esc(copy.composeStale)}</span></div>
+      <label class="field">${esc(copy.name)}<input name="modName" required maxlength="40" value="${esc(state.name ?? r.name ?? '')}" spellcheck="false" autocomplete="off"></label>
+      <label class="field">${esc(copy.composeOpen)}<select name="uiPort"><option value="">${esc(copy.composeOpenNone)}</option>${published.map(p =>
+        `<option value="${esc(p.guest)}"${p.guest === ui ? ' selected' : ''}>${esc(customFill(copy.composeOpenOption, {guest: p.guest, service: p.service, real: p.real}))}</option>`).join('')}</select>
+        <span class="hint">${esc(copy.composeOpenHint)}</span></label>
+      ${r.size ? `<div class="chips"><span class="chip">${icon('download')}${esc(customFill(copy.download, {size: r.size}))}</span></div>` : ''}
+      ${composeReportHtml(r, copy)}
+      ${published.length ? notice('alert', copy.composeNetwork) : ''}
+      ${notice('shield', copy.composeTrust)}`;
+  }
+  return `<label class="field"><span dir="ltr">compose.yaml</span><textarea name="compose" rows="12" class="mono jsoned" dir="ltr" spellcheck="false" autocomplete="off" autocapitalize="off">
+${esc(state.compose || '')}</textarea>
+        <span class="hint">${esc(copy.composeHint)}</span></label>
+      ${[...boxes.values()].map(box).join('')}
+      <div class="row" style="justify-content:flex-end"><button type="button" class="btn" data-compose-check>${esc(copy.check)}</button></div>
+      <div class="notice bad hidden" role="alert" data-custom-error></div>
+      ${report}`;
+}
+/** The texts of the Compose tab as the check, create and edit calls take them; an empty box is no file. */
+function composeValues(form) {
+  const files = {};
+  for (const box of form.querySelectorAll('[data-compose-file]')) if (box.value.trim()) files[box.dataset.composeFile] = box.value;
+  return {compose: form.elements.compose.value, files};
+}
+const customVolumeRow =(path, copy) => `<div class="row" data-row data-custom-volume>
           <input class="mono" dir="ltr" value="${esc(path)}" placeholder="/data" aria-label="${esc(copy.volumeLabel)}" style="flex:1;min-width:0" spellcheck="false" autocomplete="off">
           <button type="button" class="btn ghost sm icon danger" data-act="rowDel" title="${esc(copy.remove)}" aria-label="${esc(copy.remove)}">${icon('x')}</button></div>`;
 const customEnvRow = (k, v, copy) => `<div class="rowedit" data-row data-custom-env>
@@ -3658,7 +4061,11 @@ function customFormValues(form) {
     env, commandLine: f.commandLine.value,
   };
 }
-/** The Add image dialog (no [id]) or the Edit form of a custom module. A refusal stays in the dialog, with what was typed. */
+/**
+ * The Add image dialog (no [id]), with its Image and Compose tabs, or the Edit form of a custom module
+ * (a compose module opens its Compose tab and is checked again first). A refusal stays in the dialog,
+ * with what was typed.
+ */
 async function customModuleDialog(id) {
   const locale = moduleConnectionLocale(), copy = customModuleCopy[locale], at = node;
   let stored = null;
@@ -3668,9 +4075,12 @@ async function customModuleDialog(id) {
   }
   const dlg = $('#modal'), form = $('#modalForm');
   // submit is what the primary button of the step shown does; busyLabel is its text meanwhile.
+  // canSubmit, when set, says whether that button may be pressed (the Compose tab needs a clean check).
   // closed: the dialog was dismissed while a call ran, so its answer must not touch #modal again.
-  let submit, busyLabel = null, closed = false;
-  const paint = (title, body, primary) => {
+  let submit, busyLabel = null, canSubmit = null, closed = false;
+  const paint = (title, body, primary, wide = false) => {
+    canSubmit = null;
+    dlg.classList.toggle('wide', wide);
     form.innerHTML = `<div lang="${locale}" dir="${locale === 'ar' ? 'rtl' : 'ltr'}">
     <div class="dlg-head"><h3 id="modalTitle">${esc(title)}</h3></div>
     <div class="dlg-body">${body}</div>
@@ -3678,6 +4088,11 @@ async function customModuleDialog(id) {
       <button class="btn" value="cancel" formnovalidate>${esc(copy.cancel)}</button></div></div>`;
   };
   const finish = message => { if (!closed) dlg.close('ok'); toast(message); refresh(); };
+  const showError = x => {
+    const error = $('[data-custom-error]', form);
+    error.innerHTML = `${icon('alert')}<span>${esc(customErrorText(x, copy))}</span>`;
+    error.classList.remove('hidden'); error.scrollIntoView({block: 'nearest'});
+  };
   const step2 = values => {
     paint(stored ? customFill(copy.editTitle, {name: stored.name}) : copy.addTitle, customFormHtml(values, copy, {editing: !!stored}), stored ? copy.save : copy.addInstall);
     const f = form.elements, primary = $('[data-custom-primary]', form);
@@ -3703,9 +4118,10 @@ async function customModuleDialog(id) {
     if (!narrowScreen.matches) $('input:not([type=hidden])', form)?.focus();
   };
   const step1 = () => {
-    paint(copy.addTitle, `<label class="field">${esc(copy.image)}<input name="image" required maxlength="255" class="mono" dir="ltr" placeholder="ghcr.io/org/app:1.2.3" spellcheck="false" autocomplete="off" autocapitalize="off">
+    paint(copy.addTitle, `${customTabsHtml('image', copy)}<label class="field">${esc(copy.image)}<input name="image" required maxlength="255" class="mono" dir="ltr" placeholder="ghcr.io/org/app:1.2.3" spellcheck="false" autocomplete="off" autocapitalize="off">
         <span class="hint">${esc(copy.imageHint)}</span></label>
       <div class="notice bad hidden" role="alert" data-custom-error></div>`, copy.check);
+    $('[data-custom-tab="compose"]', form).onclick = () => composeStep();
     busyLabel = copy.checking;
     submit = async () => {
       const info = await api('modules/custom/inspect', {method: 'POST', body: {image: form.elements.image.value.trim()}, at});
@@ -3713,6 +4129,74 @@ async function customModuleDialog(id) {
       step2({name: info.name, image: info.image, port: info.port ?? null, web: info.port != null, volumes: info.volumes || [], env: {},
         commandLine: '', size: info.size, warnings: info.warnings, imageEnv: info.env});
     };
+  };
+  // The Compose tab. compose is what it shows, kept across repaints and trips to the Image tab; checked
+  // is the texts its report is for. Add and Save need that report, without a refusal, for the texts as
+  // they are now.
+  let compose = {compose: '', files: {}, name: undefined, uiPort: undefined, report: null, checked: null};
+  const composeNow = () => {
+    const f = form.elements, now = {...compose, ...composeValues(form)};
+    if (f.modName) now.name = f.modName.value;
+    if (f.uiPort) now.uiPort = f.uiPort.value === '' ? null : Number(f.uiPort.value);
+    return now;
+  };
+  // False while the Image tab is shown: a call that ends there keeps its answer for the Compose tab.
+  const composeShown = () => !!form.elements.compose;
+  const composeCurrent = () => !!compose.report && composeShown() && JSON.stringify(composeValues(form)) === compose.checked;
+  const composeReady = () => composeCurrent() && !compose.report.lines.some(l => l.level === 'refuse');
+  const composeSync = () => {
+    $('[data-custom-primary]', form).disabled = !composeReady();
+    if (compose.report) $('[data-compose-stale]', form).classList.toggle('hidden', composeCurrent());
+  };
+  const composeCheck = async () => {
+    const check = $('[data-compose-check]', form), sent = composeValues(form);
+    check.disabled = true; check.textContent = copy.checking;
+    $('[data-custom-primary]', form).disabled = true; $('[data-custom-error]', form).classList.add('hidden');
+    try {
+      // The pins of the last report go along, so a check again keeps the images the user saw.
+      const body = {...sent, ...(compose.report?.pins ? {pins: compose.report.pins} : {}), ...(stored ? {id} : {})};
+      const report = await api('modules/custom/compose/check', {method: 'POST', body, at});
+      if (closed) return;
+      const shown = composeShown();
+      compose = {...(shown ? composeNow() : compose), report, checked: JSON.stringify(sent)};
+      if (shown) composeStep();
+    } catch (x) {
+      if (closed || !composeShown()) { toast(customErrorText(x, copy), true); return; }
+      check.disabled = false; check.textContent = copy.check;
+      showError(x); composeSync();
+    }
+  };
+  const composeStep = () => {
+    paint(stored ? customFill(copy.editTitle, {name: stored.name}) : copy.composeTitle,
+      `${stored ? '' : customTabsHtml('compose', copy)}${composeFormHtml(compose, copy)}`, stored ? copy.save : copy.addInstall, true);
+    if (!stored) $('[data-custom-tab="image"]', form).onclick = () => { compose = composeNow(); step1(); };
+    for (const box of [form.elements.compose, ...form.querySelectorAll('[data-compose-file]')]) box.oninput = composeSync;
+    $('[data-compose-check]', form).onclick = () => composeCheck();
+    busyLabel = null;
+    canSubmit = composeReady;
+    submit = async () => {
+      if (!composeReady()) return;
+      const f = form.elements;
+      const body = {kind: 'compose', name: f.modName.value.trim(), ...composeValues(form), pins: compose.report.pins || {},
+        uiPort: f.uiPort.value === '' ? null : Number(f.uiPort.value)};
+      try {
+        if (stored) {
+          const r = await api(`modules/custom/${encodeURIComponent(id)}`, {method: 'POST', body, at});
+          finish(customFill(r.updating ? copy.updating : copy.saved, {name: body.name}));
+        } else {
+          await api('modules/custom', {method: 'POST', body, at});
+          finish(customFill(copy.adding, {name: body.name}));
+        }
+      } catch (x) {
+        // The phone checked again and refused: its lines replace the report's, which keeps Add disabled.
+        if (closed || x?.code !== 'compose_refused' || !Array.isArray(x.data?.lines)) throw x;
+        const shown = composeShown();
+        compose = {...(shown ? composeNow() : compose), report: {...compose.report, lines: x.data.lines}};
+        if (!shown) throw x;
+        composeStep(); showError(x);
+      }
+    };
+    composeSync();
   };
   form.onsubmit = async e => {
     if (e.submitter && e.submitter.value !== 'ok') return; // Cancel closes the dialog as usual
@@ -3724,17 +4208,22 @@ async function customModuleDialog(id) {
     catch (x) {
       if (closed) { toast(customErrorText(x, copy), true); return; }
       btn.textContent = label;
-      error.innerHTML = `${icon('alert')}<span>${esc(customErrorText(x, copy))}</span>`;
-      error.classList.remove('hidden'); error.scrollIntoView({block: 'nearest'});
-    } finally { btn.disabled = false; }
+      showError(x);
+    } finally { btn.disabled = canSubmit ? !canSubmit() : false; }
   };
-  dlg.onclose = () => { closed = true; form.onsubmit = null; form.replaceChildren(); };
-  if (stored) {
+  dlg.onclose = () => { closed = true; form.onsubmit = null; form.replaceChildren(); dlg.classList.remove('wide'); };
+  const composeStored = stored?.kind === 'compose';
+  if (composeStored) {
+    compose = {...compose, compose: stored.compose || '', files: stored.files || {}, name: stored.name, uiPort: stored.uiPort ?? null};
+    composeStep();
+  } else if (stored) {
     step2({name: stored.name, image: stored.image, port: stored.port ?? null, web: !!stored.web, volumes: stored.volumes || [],
       env: stored.env || {}, commandLine: stored.commandLine || '', size: stored.size});
   } else step1();
   dlg.returnValue = '';
   dlg.showModal();
+  // Edit saves only what a check with the module's own pins accepted.
+  if (composeStored) await composeCheck();
 }
 /** Deletes a custom module that is not installed, after a question naming it. */
 async function customModuleDelete(x) {
@@ -3774,7 +4263,8 @@ function modCard(x) {
       <div class="grow"><div class="title ellipsis"${localized?.name ? ` lang="${locale}"` : ''}>${esc(localized?.name || x.name)}</div>${state}${x.custom ? ` <span class="badge plain" lang="${locale}">${esc(customModuleCopy[locale].badge)}</span>` : ''}</div>
       ${x.installed ? `<button class="switch" role="switch" aria-checked="${x.enabled}" aria-label="${esc(x.name)} on" title="Turn ${x.enabled ? 'off' : 'on'}" data-act="toggleMod" data-id="${esc(x.id)}"></button>` : ''}
     </div>
-    ${x.custom ? `<div class="desc mono" dir="ltr" style="overflow-wrap:anywhere">${esc(x.image)}</div>` : `<div class="desc"${(x.id === 'mosquitto' || localized) ? ` lang="${locale}"` : ''}>${esc(x.id === 'mosquitto' ? copy.mosquitto : (localized?.description || x.description))}</div>`}
+    ${x.compose ? `<div class="desc" lang="${locale}">${esc(composeCountText((x.services || []).length, locale))}</div>`
+      : x.custom ? `<div class="desc mono" dir="ltr" style="overflow-wrap:anywhere">${esc(x.image)}</div>` : `<div class="desc"${(x.id === 'mosquitto' || localized) ? ` lang="${locale}"` : ''}>${esc(x.id === 'mosquitto' ? copy.mosquitto : (localized?.description || x.description))}</div>`}
     ${chips.length ? `<div class="chips">${chips.join('')}</div>` : ''}
     ${modResources(x.resources, x.id === 'mosquitto' ? {text: copy.mosquittoNote, locale} : localized ? {text: localized.note, locale} : null)}
     ${notice ? `<div class="notice"${notice.locale ? ` lang="${notice.locale}"` : ''}>${icon('alert')}<span>${esc(notice.text)}</span></div>` : ''}

@@ -861,3 +861,94 @@ test('custom image modules are refused while a job runs', async t => {
   const ids = (await f.request('modules')).data.apps.filter(a => a.custom).map(a => a.id);
   assert.deepEqual(ids, ['custom-tool']);
 });
+test('compose modules: check, add, get, edit', async t => {
+  const f = await fixture(t);
+  const compose = `name: immich
+services:
+  immich-server:
+    image: ghcr.io/immich-app/immich-server:release
+    volumes:
+      - \${UPLOAD_LOCATION}:/usr/src/app/upload
+      - /etc/localtime:/etc/localtime:ro
+    ports:
+      - '2283:2283'
+  immich-machine-learning:
+    image: ghcr.io/immich-app/immich-machine-learning:release
+  redis:
+    image: docker.io/valkey/valkey:8-bookworm
+  database:
+    image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0
+`;
+  const files = {'.env': 'UPLOAD_LOCATION=./library\n'};
+  // As ComposeAppsCore.Report.json: an Immich-like report with a replaced port and a skipped localtime binding.
+  const report = (await f.request('modules/custom/compose/check', 'POST', {compose, files})).data;
+  assert.equal(report.ok, true); assert.equal(report.name, 'immich'); assert.match(report.size, /GB/);
+  assert.deepEqual(report.files, ['.env']);
+  assert.deepEqual(report.services.map(s => [s.name, s.adapted]), [['immich-server', false], ['immich-machine-learning', false], ['redis', true], ['database', true]]);
+  for (const s of report.services) assert.match(s.pinned, /@sha256:[0-9a-f]{64}$/);
+  assert.deepEqual(report.lines.map(l => [l.level, l.code, l.service, l.line]), [['info', 'localtime_skipped', 'immich-server', 7], ['warn', 'port_replaced', 'immich-server', 9]]);
+  assert.deepEqual(report.lines[1].params, {wanted: '2283', real: '21000', owner: 'Immich'});
+  assert.deepEqual(report.ports.filter(p => p.published).map(p => [p.guest, p.real, p.service]), [[2283, 21000, 'immich-server']]);
+  assert.equal(report.uiPort, 2283);
+  assert.deepEqual(Object.keys(report.pins), report.services.map(s => s.image));
+
+  // A build-only service is refused, and so is the module.
+  const built = compose + '  web:\n    build: ./web\n';
+  const refused = (await f.request('modules/custom/compose/check', 'POST', {compose: built, files})).data;
+  assert.equal(refused.ok, false);
+  assert.deepEqual(refused.lines.filter(l => l.level === 'refuse').map(l => [l.code, l.service, l.line]), [['build_only', 'web', 17]]);
+  assert.equal(refused.services.find(s => s.name === 'web').image, null);
+  const notAdded = await f.request('modules/custom', 'POST', {kind: 'compose', name: 'Immich', compose: built, files, pins: refused.pins, uiPort: 2283});
+  assert.equal(notAdded.status, 422); assert.equal(notAdded.data.code, 'compose_refused');
+  assert.ok(notAdded.data.lines.some(l => l.code === 'build_only'));
+  // A file that names another env file gets a box for it, and a missing one is refused.
+  const named = (await f.request('modules/custom/compose/check', 'POST', {compose: compose + '    env_file: stack.env\n', files})).data;
+  assert.deepEqual(named.files, ['.env', 'stack.env']);
+  assert.ok(named.lines.some(l => l.code === 'env_file_missing' && l.params.file === 'stack.env'));
+
+  for (const [body, status, code] of [
+    [{compose: 5, files}, 400, 'files_bad'], [{compose: 'x'.repeat(65537), files}, 400, 'too_big'],
+    [{compose, files: {'.env': 5}}, 400, 'files_bad'], [{compose, files, pins: 'x'}, 400, 'pins_bad'], [{compose, files, id: 'custom-nope'}, 404, 'not_found'],
+  ]) {
+    const r = await f.request('modules/custom/compose/check', 'POST', body);
+    assert.deepEqual([r.status, r.data.code], [status, code], JSON.stringify(body).slice(0, 60));
+  }
+  for (const [body, code] of [[{name: ''}, 'name_bad'], [{name: 'x'.repeat(41)}, 'name_bad'], [{uiPort: 3003}, 'ui_port_bad'], [{uiPort: '2283'}, 'ui_port_bad']]) {
+    const r = await f.request('modules/custom', 'POST', {kind: 'compose', name: 'Immich', compose, files, pins: report.pins, uiPort: 2283, ...body});
+    assert.deepEqual([r.status, r.data.code], [400, code], JSON.stringify(body));
+  }
+  assert.equal((await f.request('modules')).data.apps.some(a => a.compose), false);
+
+  const made = await f.request('modules/custom', 'POST', {kind: 'compose', name: 'Immich', compose, files, pins: report.pins, uiPort: 2283});
+  assert.deepEqual(made.data, {ok: true, id: 'custom-immich'});
+  await f.waitFor('job', j => !j.running);
+  const card = (await f.request('modules')).data.apps.find(a => a.id === 'custom-immich');
+  assert.equal(card.custom, true); assert.equal(card.compose, true); assert.equal('image' in card, false);
+  assert.equal(card.services.length, 4); assert.equal(card.port, 21000); assert.equal(card.openable, true); assert.equal(card.installed, true);
+
+  const stored = (await f.request('modules/custom/custom-immich')).data;
+  assert.deepEqual(stored, {id: 'custom-immich', kind: 'compose', name: 'Immich', compose, files, uiPort: 2283});
+  // Check with the id keeps the module's name; Save changes the name and the Open button without an update.
+  assert.equal((await f.request('modules/custom/compose/check', 'POST', {compose, files, id: 'custom-immich'})).data.name, 'Immich');
+  const saved = await f.request('modules/custom/custom-immich', 'POST', {kind: 'compose', name: 'Photos', compose, files: {}, pins: report.pins, uiPort: null});
+  assert.deepEqual(saved.data, {ok: true, updating: false});
+  assert.deepEqual((await f.request('modules/custom/custom-immich')).data, {id: 'custom-immich', kind: 'compose', name: 'Photos', compose, files: {}, uiPort: null});
+  const after = (await f.request('modules')).data.apps.find(a => a.id === 'custom-immich');
+  assert.equal(after.name, 'Photos'); assert.equal(after.openable, false);
+  assert.equal((await f.request('modules/custom/custom-immich', 'POST', {kind: 'compose', name: 'Photos', compose: built, files})).data.code, 'compose_refused');
+  assert.equal((await f.request('modules/custom/custom-nope', 'POST', {kind: 'compose', name: 'X', compose, files})).status, 404);
+
+  // Delete works as for image modules.
+  assert.equal((await f.request('modules/custom/custom-immich/delete', 'POST')).data.code, 'installed');
+  await f.request('modules/custom-immich/remove', 'POST', {}); await f.waitFor('job', j => !j.running);
+  assert.equal((await f.request('modules/custom/custom-immich/delete', 'POST')).data.ok, true);
+  assert.equal((await f.request('modules/custom/custom-immich')).status, 404);
+});
+test('compose modules are refused while a job runs', async t => {
+  const f = await fixture(t);
+  assert.equal((await f.request('modules/jellyfin/update', 'POST')).status, 200);
+  for (const [route, body] of [['modules/custom/compose/check', {compose: 'services:\n', files: {}}], ['modules/custom', {kind: 'compose', name: 'X', compose: 'services:\n', files: {}}]]) {
+    const r = await f.request(route, 'POST', body);
+    assert.equal(r.status, 409, route); assert.equal(r.data.code, 'busy', route);
+  }
+});

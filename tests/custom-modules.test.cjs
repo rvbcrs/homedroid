@@ -43,7 +43,7 @@ function load(overrides = {}) {
     replaceChildren() { form._html = ''; },
     querySelectorAll: sel => (sel === '[data-custom-volume] input' ? rows.volume : sel === '[data-custom-env]' ? rows.env : []),
   };
-  const dialog = {open: false, returnValue: '', onclose: null, showModal() { dialog.open = true; },
+  const dialog = {open: false, returnValue: '', onclose: null, showModal() { dialog.open = true; }, classList: {add() {}, remove() {}, toggle() {}},
     close(rv) { dialog.open = false; if (rv !== undefined) dialog.returnValue = rv; dialog.onclose?.(); }};
   const errorBox = stub(), primary = stub(), focused = {count: 0};
   const firstInput = stub({focus() { focused.count++; }});
@@ -83,10 +83,12 @@ test('catalogues have the same keys in every language', () => {
 test('catalogues keep the same placeholders, and Arabic keeps Western digits', () => {
   const {customModuleCopy} = load();
   const holes = s => (s.match(/\{\w+\}/g) || []).sort();
-  for (const [key, text] of Object.entries(customModuleCopy.en)) {
+  // Strings only: the compose report codes and plural forms are checked in tests/compose-modules.test.cjs.
+  const strings = copy => Object.entries(copy).filter(([, text]) => typeof text === 'string');
+  for (const [key, text] of strings(customModuleCopy.en)) {
     for (const l of ['pt-BR', 'ar']) assert.deepEqual(holes(customModuleCopy[l][key]), holes(text), `${l}.${key}`);
   }
-  for (const [key, text] of Object.entries(customModuleCopy.ar)) assert.doesNotMatch(text, /[٠-٩]/, `ar.${key}`);
+  for (const [key, text] of strings(customModuleCopy.ar)) assert.doesNotMatch(text, /[٠-٩]/, `ar.${key}`);
 });
 test('every error and warning code has copy', () => {
   const {customModuleCopy, CUSTOM_ERRORS, CUSTOM_WARNINGS} = load();
@@ -100,7 +102,12 @@ test('every code the phone sends from the custom module API is translated', () =
     ...codes(/Invalid\("([a-z_]+)"/g)(read('CustomAppsCore.kt')),
     ...codes(/error\(\d+, "([a-z_]+)"/g)(read('CustomModules.kt')),
     ...codes(/InspectError\("([a-z_]+)"/g)(read('Oci.kt')),
+    // The compose calls: their own errors, Invalid codes and the INVALID texts they answer with.
+    ...codes(/error\(\d+, "([a-z_]+)"/g)(read('ComposeModules.kt')),
+    ...codes(/Invalid\("([a-z_]+)"/g)(read('ComposeModules.kt')),
+    ...codes(/"([a-z_]+)" to "/g)(read('ComposeModules.kt')),
   ]);
+  for (const code of ['compose_refused', 'compose_bad', 'too_big', 'files_bad', 'pins_bad', 'ui_port_bad']) assert.ok(sent.has(code), `scan finds ${code}`);
   // not_object is only thrown while loading custom-apps.json, never sent to the dashboard.
   sent.delete('not_object');
   for (const code of sent) assert.ok(CUSTOM_ERRORS[code], code);

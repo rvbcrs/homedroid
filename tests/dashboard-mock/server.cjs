@@ -200,7 +200,11 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800, s
       F.serviceNames(a.def).forEach(n => F.bump(p, n));
     });
   }
-  /** The five calls under modules/custom, as CustomModules.kt answers them. A custom module is an entry in p.apps with def.custom. */
+  /**
+   * The calls under modules/custom, as CustomModules.kt answers them, and the compose calls ComposeModules.kt
+   * answers (check, and create, get and edit for a module with def.compose). A custom module is an entry in
+   * p.apps with def.custom.
+   */
   function customRoute(p, s, method, b) {
     const refuse = (status, slug, message, extra) => { throw Object.assign(new Error(message), {code: status, slug, extra}); };
     const inspect = ref => {
@@ -235,6 +239,36 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800, s
     };
     const defOf = (c, size) => ({...c, description: `Container image ${c.image}`, port: c.port ?? 0, openable: c.web, size, custom: true});
     const one = id => customs().find(a => a.def.id === id) || refuse(404, 'not_found', `No custom module ${id}`);
+    // As ComposeAppsCore.requestTexts/requestPins: shapes and limits, then the report of F.composeReport.
+    const composeTexts = body => {
+      if (typeof body.compose !== 'string') refuse(400, 'files_bad', 'The compose file and up to 8 env files must be text, with relative file names');
+      if (body.compose.length > 65536) refuse(400, 'too_big', 'The compose file may be up to 64 KiB and each env file up to 16 KiB');
+      const files = body.files ?? {};
+      if (typeof files !== 'object' || Array.isArray(files) || Object.keys(files).length > 8 || Object.values(files).some(v => typeof v !== 'string')) {
+        refuse(400, 'files_bad', 'The compose file and up to 8 env files must be text, with relative file names');
+      }
+      if (Object.values(files).some(v => v.length > 16384)) refuse(400, 'too_big', 'The compose file may be up to 64 KiB and each env file up to 16 KiB');
+      if (body.pins != null && (typeof body.pins !== 'object' || Array.isArray(body.pins))) refuse(400, 'pins_bad', 'The image pins sent with the request are not valid; check the file again');
+      return {compose: body.compose, files};
+    };
+    // Create and edit: the name, the Open button port, and a report without refusals.
+    const composeFields = (body, stored) => {
+      const texts = composeTexts(body), name = String(body.name ?? '').trim(), uiPort = body.uiPort ?? null;
+      if (!name || name.length > 40) refuse(400, 'name_bad', 'Enter a name of up to 40 characters');
+      const report = F.composeReport(texts.compose, texts.files, stored?.name);
+      if (!report.ok) refuse(422, 'compose_refused', 'The compose file has problems that keep it from being added; check it again', {lines: report.lines});
+      const published = report.ports.filter(x => x.published);
+      if (uiPort !== null && !published.some(x => x.guest === uiPort)) refuse(400, 'ui_port_bad', 'Choose a published port of the compose file for the Open button, or none');
+      const real = published.find(x => x.guest === uiPort)?.real ?? 0;
+      return {name, composeText: texts.compose, files: texts.files, uiPort, pins: report.pins, size: report.size, port: real, openable: uiPort !== null,
+        services: report.services.map(x => ({name: x.name})), description: '', custom: true, compose: true};
+    };
+    if (method === 'POST' && s.length === 2 && s[0] === 'compose' && s[1] === 'check') {
+      const texts = composeTexts(b);
+      busy();
+      const stored = b.id == null ? null : one(String(b.id)).def;
+      return F.composeReport(texts.compose, texts.files, stored?.name);
+    }
     if (method === 'POST' && s.length === 1 && s[0] === 'inspect') return inspect(String(b.image ?? '').trim());
     if (method === 'POST' && s.length === 0) {
       busy();
@@ -242,6 +276,11 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800, s
       const base = String(b.name ?? '').trim().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 32) || 'app';
       let id = 'custom-' + base;
       for (let n = 2; p.apps.some(a => a.def.id === id); n++) id = 'custom-' + base.slice(0, 32 - String(n).length) + n;
+      if (b.kind === 'compose') {
+        p.apps.push({def: {id, ...composeFields(b, null)}, installed: false, enabled: true, loginPending: false, notice: null, storageDir: null, update: null});
+        moduleAction(p, id, 'install', {});
+        return {ok: true, id};
+      }
       const c = fields(b, id), info = inspect(c.image);
       p.apps.push({def: defOf(c, info.size), installed: false, enabled: true, loginPending: false, notice: null, storageDir: null, update: null});
       moduleAction(p, id, 'install', {});
@@ -249,7 +288,17 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800, s
     }
     if (method === 'GET' && s.length === 1) {
       const d = one(s[0]).def;
+      if (d.compose) return {id: d.id, kind: 'compose', name: d.name, compose: d.composeText, files: d.files, uiPort: d.uiPort};
       return {id: d.id, name: d.name, image: d.image, ...(d.port > 0 ? {port: d.port} : {}), web: d.web, volumes: d.volumes, env: d.env, command: d.command, size: d.size, commandLine: F.joinCommand(d.command)};
+    }
+    if (method === 'POST' && s.length === 1 && customs().find(a => a.def.id === s[0])?.def.compose) {
+      busy();
+      const a = one(s[0]), c = composeFields(b, a.def);
+      // Save keeps the pins; only images it has no pin for would need the update job.
+      const updating = a.installed && JSON.stringify(c.pins) !== JSON.stringify(a.def.pins);
+      a.def = {id: a.def.id, ...c};
+      if (updating) moduleAction(p, s[0], 'update', {});
+      return {ok: true, updating};
     }
     if (method === 'POST' && s.length === 1) {
       busy();
