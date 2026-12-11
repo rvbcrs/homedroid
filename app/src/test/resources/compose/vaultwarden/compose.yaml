@@ -1,0 +1,12 @@
+# Hand-written test fixture shaped like a Vaultwarden project (not a copy).
+services:
+  vaultwarden:
+    image: vaultwarden/server:latest
+    container_name: vaultwarden
+    restart: unless-stopped
+    environment:
+      DOMAIN: "https://vw.example.org"
+    volumes:
+      - ./vw-data/:/data/
+    ports:
+      - 8000:80

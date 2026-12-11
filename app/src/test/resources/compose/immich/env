@@ -1,0 +1,6 @@
+# Hand-written test fixture shaped like Immich's example env file.
+UPLOAD_LOCATION=./library
+DB_DATA_LOCATION=./postgres
+DB_PASSWORD=postgres
+DB_USERNAME=postgres
+DB_DATABASE_NAME=immich
