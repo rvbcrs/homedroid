@@ -142,6 +142,21 @@ class SupervisorTest {
         assertFalse("Process $pid should have exited", isAlive(pid))
     }
 
+    /** tini (the Valkey image's entrypoint) dies when its stdin is a pipe; /dev/null is a device. */
+    @Test fun daemonsReadStdinFromDevNull() {
+        val probe = "if [ -p /dev/stdin ]; then echo STDIN pipe; elif [ -c /dev/stdin ]; then echo STDIN device; " +
+            "else echo STDIN other; fi; exec sleep 30"
+        val sv = newSupervisor(listOf(Spec("stdin", listOf("/bin/sh", "-c", probe)))).also { it.start() }
+        val d = daemon(sv, "stdin")
+        val deadline = System.nanoTime() + 10_000L * 1_000_000L
+        var line: String? = null
+        while (line == null && System.nanoTime() < deadline) {
+            line = d.log.tail(20).firstOrNull { it.startsWith("STDIN ") }
+            if (line == null) Thread.sleep(20)
+        }
+        assertEquals("STDIN device", line)
+    }
+
     @Test fun reconcileKeepsUnchangedSpecRunning() {
         val specA = helperSpec("alpha", tag = "v1")
         val specB = helperSpec("beta", tag = "v1")

@@ -15,17 +15,22 @@ object Services {
     private fun waitFor(dir: String?, command: List<String>) =
         if (dir == null) command else listOf("/system/bin/sh", "-c", WAIT_FOR_DIR, "sh", dir) + command
 
-    /** One process of a multi-service app, in its image's rootfs or in Alpine. */
+    /**
+     * One process of a multi-service app, in its image's rootfs or in Alpine. An app with
+     * [AppDef.hosts] (a compose module) gets that file, kept in its data folder, as `/etc/hosts`.
+     */
     private fun serviceSpec(
         app: AppDef, svc: ServiceDef, apps: Apps, alpine: Alpine, p: Paths, storageDir: String?,
         procEnv: Map<String, String>,
     ): Spec {
         val rootfs = svc.image?.let { apps.imageDir(app, it) } ?: alpine.root
         val image = svc.image?.let { ImageConfig.read(rootfs) }
-        val argv = (svc.run ?: image?.let { it.entrypoint + it.cmd }.orEmpty()) + svc.args
+        val argv = ServicesCore.argv(svc, image)
         val secret = if (svc.env.values.any { "{{secret}}" in it }) apps.secret(app) else ""
         val env = svc.env.mapValues { it.value.replace("{{secret}}", secret) }
-        val binds = svc.binds.map { (host, guest) ->
+        // Before the service's own binds, so one of them onto /etc/hosts still wins (proot keeps the last).
+        val hosts = app.hosts?.let { listOf(ServicesCore.writeHosts(apps.dataDir(app), it).path to "/etc/hosts") }.orEmpty()
+        val binds = hosts + svc.binds.map { (host, guest) ->
             val path = when {
                 host == "@storage" -> storageDir ?: File(apps.dataDir(app), "storage").path
                 host == "@helpers" -> alpine.helpersDir.path
@@ -39,10 +44,11 @@ object Services {
         val command = alpine.command(
             argv, env, binds,
             rootfs = rootfs,
-            workdir = image?.workdir ?: "/root",
+            workdir = ServicesCore.workdir(svc, image),
             baseEnv = image?.env ?: Alpine.BASE_ENV,
             sysvipc = svc.sysvipc,
             portSwitch = svc.lowPorts,
+            portMap = PortMapCore.option(svc.portMap),
         )
         return Spec("${app.id}-${svc.name}", waitFor(storageDir.takeIf { usesStorage }, command), procEnv)
     }

@@ -10,6 +10,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.StandardOpenOption
 import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
@@ -356,9 +357,56 @@ class Oci(
         }
 
         /** Whether [rootfs] has /usr/bin/env, as a file or a symlink (not followed). */
-        fun hasEnv(rootfs: File): Boolean {
-            val env = File(rootfs, "usr/bin/env").toPath()
-            return Files.isSymbolicLink(env) || Files.isRegularFile(env, LinkOption.NOFOLLOW_LINKS)
+        fun hasEnv(rootfs: File): Boolean = hasFile(rootfs, "usr/bin/env")
+
+        private fun hasFile(rootfs: File, path: String): Boolean {
+            val f = File(rootfs, path).toPath()
+            return Files.isSymbolicLink(f) || Files.isRegularFile(f, LinkOption.NOFOLLOW_LINKS)
+        }
+
+        /** The asset [writeShims] puts in place of `setpriv`. */
+        const val SETPRIV_SHIM = "setpriv-shim.sh"
+
+        /** Suffix of the image's own tool, kept beside the shim that replaces it. */
+        const val REAL_SUFFIX = ".homedroid-real"
+
+        /**
+         * Tools [writeShims] replaces. Of the privilege-drop tools checked under proot `-0`
+         * (setpriv, gosu, su-exec, s6-setuidgid, chpst, runuser, su), only util-linux 2.33.1's
+         * `setpriv` failed; the shim runs the image's own `setpriv` whenever it works.
+         */
+        private val SHIMMED = listOf("usr/bin/setpriv", "bin/setpriv")
+
+        /**
+         * Puts [shim] (the [SETPRIV_SHIM] asset) in place of each [SHIMMED] file of the unpacked
+         * image [rootfs], keeping the original as `<path>`[REAL_SUFFIX] (never overwritten once
+         * there). Needs the image's `/bin/sh`. The image is untrusted: a path that is a symlink,
+         * or lies under a symlinked folder, is skipped, so nothing outside [rootfs] is written.
+         * With a merged `/usr` (`bin` -> `usr/bin`) that leaves `usr/bin/setpriv`, the same file.
+         * Returns the paths replaced by this call; a file already holding [shim] is left alone.
+         */
+        fun writeShims(rootfs: File, shim: String): List<String> {
+            if (!hasFile(rootfs, "bin/sh")) return emptyList()
+            val bytes = shim.toByteArray()
+            val root = rootfs.toPath()
+            val replaced = ArrayList<String>()
+            for (path in SHIMMED) {
+                val parts = path.split('/')
+                val folders = (1 until parts.size).map { root.resolve(parts.take(it).joinToString("/")) }
+                val target = root.resolve(path)
+                if (!folders.all { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }) continue
+                if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) continue
+                if (Files.size(target) == bytes.size.toLong() &&
+                    Files.newInputStream(target, LinkOption.NOFOLLOW_LINKS).use { it.readBytes() }.contentEquals(bytes)
+                ) continue
+                val real = target.resolveSibling(target.fileName.toString() + REAL_SUFFIX)
+                if (Files.exists(real, LinkOption.NOFOLLOW_LINKS)) Files.delete(target) else Files.move(target, real)
+                // CREATE_NEW never follows a link that might have appeared at the target since.
+                Files.newOutputStream(target, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { it.write(bytes) }
+                target.toFile().setExecutable(true, false)
+                replaced += path
+            }
+            return replaced
         }
 
         internal fun supportsLayer(mediaType: String): Boolean =

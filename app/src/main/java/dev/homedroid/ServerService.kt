@@ -633,6 +633,8 @@ class ServerService : Service() {
             throw java.io.IOException("${app.name} isn't available for this phone's CPU ($arch)")
         }
         alpine.ensure(Jobs::line)
+        // Custom images may drop privileges with a setpriv that fails under proot (Oci.writeShims).
+        val shim = if (app.custom) assets.open(Oci.SETPRIV_SHIM).bufferedReader().use { it.readText() } else null
         for ((key, ref) in app.images) {
             val dir = apps.imageDir(app, key)
             if (Oci.isUpToDate(dir, ref)) {
@@ -643,6 +645,15 @@ class ServerService : Service() {
             alpine.prepareRootfs(dir)
             if (!Oci.hasEnv(dir)) {
                 throw IOException("$ref has no /usr/bin/env (a scratch or distroless image); Homedroid can't start it yet")
+            }
+            if (shim != null) for (path in Oci.writeShims(dir, shim)) Jobs.line("  /$path: shim installed (the image's own is tried first)")
+        }
+        if (app.compose) {
+            // Images of services the compose file no longer has (or under a key it no longer uses).
+            val images = File(paths.root, "images")
+            for (name in ComposeCore.staleImageDirs(app.id, app.images.keys, images.list().orEmpty().toList())) {
+                alpine.removeGuestHost(File(images, name))
+                Jobs.line("Removed unused image folder $name")
             }
         }
         val rc = alpine.run(app.install, Jobs::line)

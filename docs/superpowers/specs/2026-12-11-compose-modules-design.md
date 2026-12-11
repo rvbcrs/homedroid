@@ -424,6 +424,10 @@ that runs the target command as the current (fake root) user. Other tools are sh
 the emulator check shows they fail (`gosu` already works). The shim is part of the unpacked
 image, so no `Spec` changes. Uptime Kuma then starts with its own entrypoint, without a command
 override.
+Update, 2026-12-11 (Task 8): the shim is conditional, keeping the image's own `setpriv` beside it
+as `setpriv.homedroid-real` and running that one whenever a probe call succeeds, because only
+util-linux 2.33.1 failed under proot and an unconditional shim makes an entrypoint that re-runs
+itself until the uid changes loop forever (Valkey).
 
 ### Images without `/usr/bin/env` and init systems
 

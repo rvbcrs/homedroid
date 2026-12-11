@@ -200,6 +200,9 @@ class Supervisor internal constructor(
 
         private fun runOnce(): Int {
             val pb = ProcessBuilder(commandPrefix() + spec.command).directory(spec.workdir ?: defaultWorkdir).redirectErrorStream(true)
+            // Daemons read no input. A device rather than a pipe: tini (Valkey's image) gives up
+            // when tcsetpgrp on a pipe fails with EACCES; on /dev/null it gets ENOTTY, which it ignores.
+            pb.redirectInput(File("/dev/null"))
             pb.environment().putAll(baseEnv())
             pb.environment().putAll(spec.env)
             val p = pb.start()
@@ -208,7 +211,6 @@ class Supervisor internal constructor(
             pgid = groupOf(pidOf(p))
             if (stopping) signalStop()
             state = State.RUNNING
-            p.outputStream.close()
 
             val file = File(logsDir, "${spec.name}.log")
             var out = FileWriter(file, true)

@@ -213,6 +213,118 @@ class OciTest {
         assertFalse(Oci.hasEnv(tmp.newFolder("scratch")))
     }
 
+    private val shim = "#!/bin/sh\nexec \"\$@\"\n"
+
+    /** An unpacked image with `/bin/sh` and, at [setpriv] (relative), a fake `setpriv` binary. */
+    private fun rootfs(name: String, setpriv: String? = "usr/bin/setpriv", sh: Boolean = true): File {
+        val root = tmp.newFolder(name)
+        File(root, "bin").mkdirs(); File(root, "usr/bin").mkdirs()
+        if (sh) File(root, "bin/sh").writeText("ELF sh")
+        if (setpriv != null) File(root, setpriv).apply { writeBytes(byteArrayOf(0x7f, 'E'.code.toByte(), 1, 2, 3)); setExecutable(true, false) }
+        return root
+    }
+
+    @Test fun writeShimsReplacesSetprivAndKeepsTheImagesOwnBesideIt() {
+        val root = rootfs("img")
+        val original = File(root, "usr/bin/setpriv").readBytes()
+        assertEquals(listOf("usr/bin/setpriv"), Oci.writeShims(root, shim))
+        val target = File(root, "usr/bin/setpriv")
+        assertEquals(shim, target.readText())
+        assertTrue(target.canExecute())
+        val real = File(root, "usr/bin/setpriv.homedroid-real")
+        assertArrayEquals(original, real.readBytes())
+        assertTrue(real.canExecute())
+    }
+
+    @Test fun writeShimsTwiceChangesNothing() {
+        val root = rootfs("img")
+        val original = File(root, "usr/bin/setpriv").readBytes()
+        Oci.writeShims(root, shim)
+        assertEquals(emptyList<String>(), Oci.writeShims(root, shim))
+        assertEquals(shim, File(root, "usr/bin/setpriv").readText())
+        assertArrayEquals(original, File(root, "usr/bin/setpriv.homedroid-real").readBytes())
+        assertEquals(listOf("setpriv", "setpriv.homedroid-real"), File(root, "usr/bin").list()!!.sorted())
+    }
+
+    @Test fun aNewerShimReplacesTheOldOneButNeverTheKeptOriginal() {
+        val root = rootfs("img")
+        val original = File(root, "usr/bin/setpriv").readBytes()
+        Oci.writeShims(root, shim)
+        val newer = shim + "# v2\n"
+        assertEquals(listOf("usr/bin/setpriv"), Oci.writeShims(root, newer))
+        assertEquals(newer, File(root, "usr/bin/setpriv").readText())
+        assertArrayEquals(original, File(root, "usr/bin/setpriv.homedroid-real").readBytes())
+    }
+
+    @Test fun writeShimsNeedsTheImagesShell() {
+        val root = rootfs("nosh", sh = false)
+        assertEquals(emptyList<String>(), Oci.writeShims(root, shim))
+        assertFalse(File(root, "usr/bin/setpriv.homedroid-real").exists())
+        assertNotEquals(shim, File(root, "usr/bin/setpriv").readText())
+    }
+
+    @Test fun aShellSymlinkCounts() {
+        val root = rootfs("alpine", setpriv = "bin/setpriv", sh = false)
+        java.nio.file.Files.createSymbolicLink(File(root, "bin/sh").toPath(), java.nio.file.Paths.get("/bin/busybox"))
+        assertEquals(listOf("bin/setpriv"), Oci.writeShims(root, shim))
+    }
+
+    @Test fun withoutSetprivNothingIsReplaced() {
+        val root = rootfs("plain", setpriv = null)
+        assertEquals(emptyList<String>(), Oci.writeShims(root, shim))
+        assertEquals(listOf("sh"), File(root, "bin").list()!!.toList())
+        assertEquals(emptyList<String>(), File(root, "usr/bin").list()!!.toList())
+    }
+
+    @Test fun bothSetprivPathsAreReplacedWhenBothAreFiles() {
+        val root = rootfs("split")
+        File(root, "bin/setpriv").writeText("other")
+        assertEquals(listOf("usr/bin/setpriv", "bin/setpriv"), Oci.writeShims(root, shim))
+        assertEquals("other", File(root, "bin/setpriv.homedroid-real").readText())
+    }
+
+    @Test fun aMergedUsrImageGetsOneShimThroughUsrBin() {
+        val root = tmp.newFolder("merged")
+        File(root, "usr/bin").mkdirs()
+        File(root, "usr/bin/sh").writeText("ELF sh")
+        File(root, "usr/bin/setpriv").writeText("ELF setpriv")
+        java.nio.file.Files.createSymbolicLink(File(root, "bin").toPath(), java.nio.file.Paths.get("usr/bin"))
+        assertEquals(listOf("usr/bin/setpriv"), Oci.writeShims(root, shim))
+        assertEquals(shim, File(root, "bin/setpriv").readText())   // same file, through the link
+    }
+
+    @Test fun aSymlinkedSetprivIsNeverFollowedOutOfTheImage() {
+        val outside = tmp.newFile("host-file").apply { writeText("host data") }
+        val root = rootfs("evil", setpriv = null)
+        java.nio.file.Files.createSymbolicLink(File(root, "usr/bin/setpriv").toPath(), outside.toPath())
+        assertEquals(emptyList<String>(), Oci.writeShims(root, shim))
+        assertEquals("host data", outside.readText())
+        assertTrue(java.nio.file.Files.isSymbolicLink(File(root, "usr/bin/setpriv").toPath()))
+        assertFalse(File(root, "usr/bin/setpriv.homedroid-real").exists())
+        assertEquals(listOf("host-file"), tmp.root.list()!!.filter { it.startsWith("host-file") })
+    }
+
+    @Test fun aKeptOriginalNameTheImageMadeALinkIsNeverWrittenThrough() {
+        val outside = tmp.newFile("host-real").apply { writeText("host data") }
+        val root = rootfs("planted")
+        java.nio.file.Files.createSymbolicLink(File(root, "usr/bin/setpriv.homedroid-real").toPath(), outside.toPath())
+        assertEquals(listOf("usr/bin/setpriv"), Oci.writeShims(root, shim))
+        assertEquals("host data", outside.readText())
+        assertTrue(java.nio.file.Files.isSymbolicLink(File(root, "usr/bin/setpriv.homedroid-real").toPath()))
+    }
+
+    @Test fun aSymlinkedFolderOnTheWayIsNeverFollowedOutOfTheImage() {
+        val outside = tmp.newFolder("host-bin")
+        File(outside, "setpriv").writeText("host setpriv")
+        val root = tmp.newFolder("evil-dir")
+        File(root, "bin").mkdirs(); File(root, "bin/sh").writeText("ELF sh")
+        File(root, "usr").mkdirs()
+        java.nio.file.Files.createSymbolicLink(File(root, "usr/bin").toPath(), outside.toPath())
+        assertEquals(emptyList<String>(), Oci.writeShims(root, shim))
+        assertEquals(listOf("setpriv"), outside.list()!!.toList())
+        assertEquals("host setpriv", File(outside, "setpriv").readText())
+    }
+
     @Test fun aPullsUnfinishedFolderSitsBesideTheImage() {
         val dest = File(tmp.root, "images/custom-kuma-server")
         val partial = Oci.partialDir(dest)
