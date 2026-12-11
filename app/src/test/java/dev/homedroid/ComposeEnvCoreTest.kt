@@ -174,4 +174,30 @@ class ComposeEnvCoreTest {
         assertEquals(3, e.line)
         assertEquals(listOf("U" to 2), seen)
     }
+
+    private fun nested(levels: Int) = "\${A:-".repeat(levels) + "x" + "}".repeat(levels)
+
+    @Test fun nestingDepthIsCapped() {
+        // 32 levels are fine, 33 are refused with a typed error rather than a stack overflow.
+        assertEquals("a", i(nested(32)))
+        val e = errorOf { i(nested(33), 4) }
+        assertEquals("var_syntax", e.code)
+        assertEquals(4, e.line)
+        assertTrue(e.message.contains("nested too deeply"))
+        // about 65 KB of nesting, far beyond what the call stack could take
+        assertEquals("var_syntax", errorOf { i(nested(13000)) }.code)
+        // unselected branches and unterminated input are capped too
+        assertEquals("var_syntax", errorOf { i("\${A:-".repeat(13000)) }.code)
+        assertEquals("var_syntax", errorOf { i("\${U:?" .repeat(13000) + "x" + "}".repeat(13000)) }.code)
+    }
+
+    @Test fun envFileNestingDepthIsCapped() {
+        val text = "A=" + nested(2300) + "\n"
+        assertTrue(text.length < 16384)
+        val e = errorOf { ComposeEnvCore.parseEnvFile(text) }
+        assertEquals("var_syntax", e.code)
+        assertEquals(1, e.line)
+        val quoted = "A=\"" + nested(2300) + "\"\n"
+        assertEquals("var_syntax", errorOf { ComposeEnvCore.parseEnvFile(quoted) }.code)
+    }
 }

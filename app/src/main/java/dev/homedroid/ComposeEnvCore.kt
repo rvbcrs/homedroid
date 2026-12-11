@@ -7,6 +7,9 @@ object ComposeEnvCore {
     class Error(val code: String, val variable: String, override val message: String, val line: Int) :
         Exception(message)
 
+    /** Deepest ${...} nesting accepted, matching YamlCore.MAX_DEPTH, so untrusted text cannot overflow the stack. */
+    const val MAX_DEPTH = 32
+
     private fun isNameStart(c: Char) = c in 'A'..'Z' || c in 'a'..'z' || c == '_'
     private fun isNameChar(c: Char) = isNameStart(c) || c in '0'..'9'
 
@@ -87,6 +90,7 @@ object ComposeEnvCore {
         val onUnset: (String) -> Unit,
     ) {
         var pos = 0
+        var depth = 0
 
         fun run(): String = expand(inBraces = false, eval = true)
 
@@ -146,7 +150,9 @@ object ComposeEnvCore {
                 '+' -> usable
                 else -> !usable
             }
+            if (++depth > MAX_DEPTH) throw syntax(name, "\${...} nested too deeply")
             val word = expand(inBraces = true, eval = eval && takeWord)
+            depth--
             if (!eval) return ""
             return when (op) {
                 '-' -> if (usable) v!! else word
