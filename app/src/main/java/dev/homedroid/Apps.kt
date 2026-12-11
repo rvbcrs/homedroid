@@ -111,7 +111,8 @@ class AppDef(
 class Apps(ctx: Context, private val paths: Paths) {
     private val builtin: List<AppDef> = ctx.assets.open("apps.json").bufferedReader().use { parse(it.readText()) }
 
-    private val adaptations: List<ComposeCore.Adaptation> =
+    /** How known database and cache images run in compose modules (the shipped asset). */
+    val adaptations: List<ComposeCore.Adaptation> =
         ctx.assets.open(ADAPTATIONS_ASSET).bufferedReader().use { ComposeCore.parseAdaptations(it.readText()) }
 
     /** Built-in apps plus the user's custom ones; the custom file is re-read when it changes. */
@@ -128,15 +129,27 @@ class Apps(ctx: Context, private val paths: Paths) {
     /** Ids in the custom file that [custom] skips but [saveCustom] keeps; a new module must not take one. */
     fun preservedCustomIds(): Set<String> = CustomCatalog.preservedIds(customFile(paths.root))
 
+    /**
+     * Ids a new custom module of either kind must not take: the catalog's, the image modules', and
+     * every entry the image loader skips, which holds every compose module, readable or not. Two
+     * entries with one id would let one saver drop the other's.
+     */
+    fun takenCustomIds(): Set<String> = catalog.mapTo(HashSet()) { it.id } + custom().map { it.id } + preservedCustomIds()
+
     private fun logCustom(message: String) { android.util.Log.w("Homedroid", message) }
 
     private val dir = File(paths.root, "apps").also { it.mkdirs() }
 
     /** Where [app]'s image [key] is unpacked. */
-    fun imageDir(app: AppDef, key: String) = File(paths.root, "images/${app.id}-$key")
+    fun imageDir(app: AppDef, key: String) = File(imagesDir(), "${app.id}-$key")
 
     /** Persistent data of [app] that lives outside Alpine and its images. */
-    fun dataDir(app: AppDef) = File(paths.root, "appdata/${app.id}")
+    fun dataDir(app: AppDef) = dataDir(app.id)
+
+    fun dataDir(id: String) = File(paths.root, "appdata/$id")
+
+    /** The folder holding every app's unpacked images ([imageDir]). */
+    fun imagesDir() = File(paths.root, "images")
 
     /** A random password for [app], created on first use. */
     fun secret(app: AppDef): String {
@@ -173,7 +186,10 @@ class Apps(ctx: Context, private val paths: Paths) {
     /** Other installed apps using the same library as [app]. */
     fun sharing(app: AppDef) = installed().filter { it.id != app.id && app.storageShared != null && it.storageKey == app.storageKey }
 
-    fun isInstalled(app: AppDef) = File(dir, app.id).exists()
+    fun isInstalled(app: AppDef) = isInstalled(app.id)
+
+    /** By id, for a module whose definition may no longer be in [catalog]. */
+    fun isInstalled(id: String) = File(dir, id).exists()
 
     fun installed() = catalog.filter(::isInstalled)
 

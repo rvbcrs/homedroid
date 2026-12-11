@@ -43,6 +43,8 @@ object ComposeCore {
         "host_path_rerooted", "system_path_skipped", "replicas",
         "ignored_key", "localtime_skipped", "tmpfs_skipped", "readonly_ignored", "profile_skipped", "var_unset",
         "ports_exhausted", "port_replaced", "adapt_skipped", "cache_no_password", "db_latest", "db_trust",
+        "inspect_no_arch", "inspect_not_found", "inspect_auth_required", "inspect_layer_unsupported",
+        "inspect_network", "inspect_try_later", "init_entrypoint", "big_image",
     )
 
     /** One report line. [line] is a compose line, or an env file line when params has `file`. */
@@ -57,10 +59,12 @@ object ComposeCore {
     /** [host] is `@data/files[/<path>]` or `@data/volumes/<name>`; [guest] a normalized absolute path. */
     data class Bind(val host: String, val guest: String)
 
+    /** [line] is the service's own line, [imageLine] its `image:` line (the service's line without one). */
     data class Service(
         val name: String, val original: String, val image: String,
         val entrypoint: List<String>?, val command: List<String>?, val workdir: String?,
         val env: Map<String, String>, val binds: List<Bind>, val ports: List<Port>, val expose: List<Int>, val line: Int,
+        val imageLine: Int = line,
     )
 
     /**
@@ -357,7 +361,7 @@ object ComposeCore {
             envFileNode?.let { readEnvFiles(it, name, env) }
             envNode?.let { readEnvironment(it, name, env) }
             val service = Service(name, original, img.orEmpty(), entrypoint, command, workdir, env, binds, ports,
-                expose.distinct(), entry.keyLine)
+                expose.distinct(), entry.keyLine, imageLine)
             return Draft(service, deps, dependsLine)
         }
 
@@ -845,6 +849,20 @@ object ComposeCore {
         for (g in list) out[g.port]?.let { ports[g.port] = it }
         return Assigned(ports, lines)
     }
+
+    /**
+     * A guest port as the report shows it: its [real] port, the host port as [wanted] in the compose
+     * file, whether it is [published] or internal, bound to [loopback] only, and the [service] the
+     * port belongs to (the first that declares it).
+     */
+    data class PortRow(val guest: Int, val real: Int, val wanted: Int?, val published: Boolean, val loopback: Boolean, val service: String)
+
+    /** The rows of every guest port of [project] that has a real port in [ports], sorted by guest port. */
+    fun portRows(project: Project, imagePorts: Map<String, List<Int>>, ports: Map<Int, PortAssignment>): List<PortRow> =
+        guests(project, imagePorts).mapNotNull { g ->
+            val a = ports[g.port] ?: return@mapNotNull null
+            PortRow(g.port, a.real, g.published?.wanted, g.published != null, g.published?.loopback ?: true, g.service.name)
+        }
 
     // ---- database adaptations ----
 

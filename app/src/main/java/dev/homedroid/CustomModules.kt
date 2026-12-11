@@ -6,9 +6,10 @@ import org.json.JSONObject
 
 /**
  * The dashboard API for container images the user adds as modules, under /api/modules/custom.
- * Install, update, enable, disable, remove and clear use the ordinary module actions. Errors carry
- * a `code` the dashboard translates, with English text as the fallback. Only [inspect] and a
- * changed image do network I/O; nothing here is polled.
+ * Compose modules share the calls; [ComposeModules] answers for them. Install, update, enable,
+ * disable, remove and clear use the ordinary module actions. Errors carry a `code` the dashboard
+ * translates, with English text as the fallback. Only [inspect], a changed image and the compose
+ * calls that read images do network I/O; nothing here is polled.
  */
 class CustomModules(
     private val ctx: Context,
@@ -18,14 +19,16 @@ class CustomModules(
     private val cfg: Config,
 ) {
     private val alpine = Alpine(ctx, paths)
+    private val compose = ComposeModules(ctx, paths, apps, cfg, alpine, LOCK, ::takenPorts)
 
-    /** [seg] is what follows "modules/custom". */
+    /** [seg] is what follows "modules/custom". A module id answers for its own kind. */
     fun handle(r: Request, seg: List<String>): Response = when {
+        r.method == "POST" && seg == listOf("compose", "check") -> compose.check(r)
         r.method == "POST" && seg == listOf("inspect") -> inspect(r)
-        r.method == "POST" && seg.isEmpty() -> create(r)
-        r.method == "GET" && seg.size == 1 -> get(seg[0])
-        r.method == "POST" && seg.size == 1 -> edit(seg[0], r)
-        r.method == "POST" && seg.size == 2 && seg[1] == "delete" -> delete(seg[0])
+        r.method == "POST" && seg.isEmpty() -> if (r.json().opt("kind") == ComposeAppsCore.KIND) compose.create(r) else create(r)
+        r.method == "GET" && seg.size == 1 -> if (compose.has(seg[0])) compose.get(seg[0]) else get(seg[0])
+        r.method == "POST" && seg.size == 1 -> if (compose.has(seg[0])) compose.edit(seg[0], r) else edit(seg[0], r)
+        r.method == "POST" && seg.size == 2 && seg[1] == "delete" -> if (compose.has(seg[0])) compose.delete(seg[0]) else delete(seg[0])
         else -> Response.error(404, "no such endpoint")
     }
 
@@ -56,19 +59,19 @@ class CustomModules(
         if (Jobs.running) return busy()
         val body = r.json()
         val list = apps.custom()
-        if (list.size >= CustomAppsCore.MAX_APPS) {
+        // Image and compose modules count together.
+        if (CustomAppsCore.limitReached(list.size, apps.composeApps().size)) {
             return error(409, "too_many", "You can add up to ${CustomAppsCore.MAX_APPS} custom modules")
         }
         val app = try {
             CustomAppsCore.checkRef(body.opt("image") as? String ?: "")
             // An entry the phone cannot read keeps its id: its installed marker and data may still exist.
-            val taken = apps.catalog.mapTo(HashSet()) { it.id } + list.map { it.id } + apps.preservedCustomIds()
-            val id = CustomAppsCore.idFor((body.opt("name") as? String).orEmpty().trim(), taken)
+            val id = CustomAppsCore.idFor((body.opt("name") as? String).orEmpty().trim(), apps.takenCustomIds())
             CustomAppsCore.fromRequest(body, id)
         } catch (e: CustomAppsCore.Invalid) {
             return invalid(e)
         }
-        portRefusal(app, list, exceptId = null, probe = true)?.let { return it }
+        portRefusal(app, exceptId = null, probe = true)?.let { return it }
         val saved = if (app.size.isNotEmpty()) app else try {
             app.withSize(oci().inspect(app.image).size)
         } catch (e: Oci.InspectError) {
@@ -98,7 +101,7 @@ class CustomModules(
         val def = appDef(old)
         val running = def.serviceNames.any { name -> ServerService.supervisor?.daemons?.any { it.spec.name == name } == true }
         val plan = CustomAppsCore.editPlan(old, app, apps.isInstalled(def), running)
-        if (plan.checkPort) portRefusal(app, list, exceptId = id, probe = plan.probe)?.let { return it }
+        if (plan.checkPort) portRefusal(app, exceptId = id, probe = plan.probe)?.let { return it }
         val saved = if (!plan.inspect) app.withSize(old.size) else try {
             app.withSize(oci().inspect(app.image).size)
         } catch (e: Oci.InspectError) {
@@ -140,15 +143,23 @@ class CustomModules(
      * The refusal carries the `port` and its `owner`: a module or deployment name, or an owner code
      * of [CustomAppsCore] that the dashboard translates.
      */
-    private fun portRefusal(app: CustomApp, list: List<CustomApp>, exceptId: String?, probe: Boolean): Response? {
+    private fun portRefusal(app: CustomApp, exceptId: String?, probe: Boolean): Response? {
         val port = CustomAppsCore.effectivePort(app.port ?: return null)
-        val builtin = apps.catalog.filter { !it.custom && it.port > 0 }.associate { it.port to it.name }
-        val deployPorts = deploys.all().flatMap { d -> listOfNotNull(d.port to d.name, d.balance?.let { it.port to d.name }) }.toMap()
-        val taken = CustomAppsCore.takenPorts(builtin, deployPorts, Deploys.RESERVED_PORTS + OWN_PORTS + cfg.sshPort, list, exceptId)
-        val owner = CustomAppsCore.portConflict(port, taken)
+        val owner = CustomAppsCore.portConflict(port, takenPorts(exceptId))
             ?: CustomAppsCore.OWNER_PHONE.takeIf { probe && !Dashboard.portFree(port) }
             ?: return null
         return error(409, "port_taken", CustomAppsCore.portTakenText(port, owner)) { put("port", port).put("owner", owner) }
+    }
+
+    /**
+     * Every port a custom module may not use, with its owner: built-in UI and internal ports,
+     * deployments, Homedroid's own, and the ports of image and compose modules, except [exceptId]'s.
+     */
+    private fun takenPorts(exceptId: String?): Map<Int, String> {
+        val builtin = apps.catalog.filter { !it.custom && it.port > 0 }.associate { it.port to it.name }
+        val deployPorts = deploys.all().flatMap { d -> listOfNotNull(d.port to d.name, d.balance?.let { it.port to d.name }) }.toMap()
+        return CustomAppsCore.takenPorts(builtin, deployPorts, Deploys.RESERVED_PORTS + OWN_PORTS + cfg.sshPort,
+            apps.custom(), exceptId, apps.composeApps())
     }
 
     private fun oci() = Oci(Oci.archFor(paths.libDir))

@@ -5,7 +5,8 @@ import org.json.JSONObject
 import java.io.File
 
 // The stored definition of a compose module (an entry with "kind": "compose" in custom-apps.json):
-// model, validation and storage. ComposeCore translates it into the apps.json shape. No Android imports.
+// model, validation and storage, the edit rule, and the Check that pins images and builds the
+// report (registry calls passed in). ComposeCore translates it into the apps.json shape. No Android imports.
 
 /**
  * The image a written reference is pinned to. [digest] is `<repo as written>@sha256:<64 hex>`;
@@ -41,6 +42,10 @@ object ComposeAppsCore {
     const val MAX_FILES = 8
     const val MAX_FILE = 16384
     const val MAX_SERVICES = ComposeCore.MAX_SERVICES
+    /** One Check, across all its images, takes at most this long; each request keeps [Oci]'s own timeout. */
+    const val CHECK_DEADLINE_MS = 90_000L
+    /** The compressed size from which an image gets a `big_image` warning. */
+    const val BIG_IMAGE = 1L shl 30
     private const val MAX_FILE_NAME = 255
     private const val MAX_REF = 255
 
@@ -169,5 +174,211 @@ object ComposeAppsCore {
         val p = (v as Number).toLong()
         if (p < 1 || p > 65535) bad("ports_bad")
         return p.toInt()
+    }
+
+    // ---- editing ----
+
+    /**
+     * What follows saving [new] over [old]. The same images (the same pins, stored under the same
+     * keys): a reconcile, which restarts only services whose Spec changed. Another image on an
+     * [installed] module: the update job, which pulls what changed and removes image folders no
+     * longer used. An image key follows the first service using the image, so a renamed or
+     * removed service counts. Another image on a module that is not installed: nothing, the next
+     * install pulls it.
+     */
+    fun editAction(old: ComposeApp, new: ComposeApp, installed: Boolean): CustomAppsCore.EditAction = when {
+        old.pins == new.pins && imageKeys(old) == imageKeys(new) -> CustomAppsCore.EditAction.RECONCILE
+        installed -> CustomAppsCore.EditAction.UPDATE
+        else -> CustomAppsCore.EditAction.NONE
+    }
+
+    /** Image key to pinned reference, as [ComposeCore.toAppDefJson] names them. */
+    private fun imageKeys(app: ComposeApp): Map<String, String?> {
+        val out = LinkedHashMap<String, String?>()
+        val seen = HashSet<String>()
+        for (s in ComposeCore.project(app.compose, app.files, arch = "").services) {
+            if (seen.add(s.image)) out[s.name] = app.pins[s.image]?.digest
+        }
+        return out
+    }
+
+    // ---- requests ----
+
+    /** The texts of a dashboard request: the compose file, and env files by name as written. */
+    class Texts(val compose: String, val files: Map<String, String>)
+
+    /**
+     * The `compose` and `files` of a request (`files` absent or null: none). Throws
+     * [CustomAppsCore.Invalid]: `too_big` for a text over its limit, `files_bad` for any other
+     * shape problem (a compose that is not text, too many files, a name [fromJson] refuses).
+     */
+    fun requestTexts(body: JSONObject): Texts {
+        val compose = body.opt("compose") as? String ?: bad("files_bad")
+        if (tooBig(compose, MAX_COMPOSE)) bad("too_big")
+        val v = body.opt("files").takeIf { it != JSONObject.NULL }
+        if (v is JSONObject) for (name in v.keys()) (v.opt(name) as? String)?.let { if (tooBig(it, MAX_FILE)) bad("too_big") }
+        return Texts(compose, files(v))
+    }
+
+    /** The `pins` of a request by written reference (absent or null: none); throws `pins_bad`. */
+    fun requestPins(body: JSONObject): Map<String, Pin> = pins(body.opt("pins").takeIf { it != JSONObject.NULL })
+
+    // ---- check ----
+
+    /** Refusals after which a service has no image to look up. */
+    private val NO_IMAGE = setOf("image_bad", "build_only")
+
+    /** What the image step of a check found, by written reference. [bytes]: the images read in this check. */
+    class Images(
+        val pins: Map<String, Pin>, val imagePorts: Map<String, List<Int>>, val bytes: Map<String, Long>,
+        val lines: List<ComposeCore.Line>,
+    )
+
+    /**
+     * Pins every image of [project], once per written reference. A reference that [stored] has a
+     * pin for keeps it and its stored ports, without the network, so an edit never moves a pin
+     * and works offline. Any other reference takes the [requested] pin (the one the user saw in
+     * the report) when its repository is the reference's, else what [resolve] gives for its tag,
+     * and its image is read by that digest with [inspect]. When a check reads an image anyway, it
+     * also reads the kept pins by digest, so the total size and the warnings cover every image (a
+     * digest is content-addressed: nothing moves). [resolve] and [inspect] throw
+     * [Oci.InspectError]; a failure is a refusal ([inspectCode]) on the image line of the first
+     * service using the reference, which then has no pin unless it kept a stored one. Services
+     * [ComposeCore.project] refused an image for are skipped. Warns `big_image` for an image of
+     * [BIG_IMAGE] or more, and `init_entrypoint` for a service that starts the image's `/init`.
+     */
+    fun pinImages(
+        project: ComposeCore.Project, stored: ComposeApp?, requested: Map<String, Pin>,
+        resolve: (String) -> String, inspect: (String) -> ImageInfo,
+    ): Images {
+        val unusable = project.lines.filter { it.level == ComposeCore.LEVEL_REFUSE && it.code in NO_IMAGE }.mapTo(HashSet()) { it.service }
+        val first = LinkedHashMap<String, ComposeCore.Service>()   // written reference → the first service using it
+        for (s in project.services) if (s.image.isNotEmpty() && s.name !in unusable) first.putIfAbsent(s.image, s)
+        val online = first.keys.any { stored?.pins?.get(it) == null }
+        val pins = LinkedHashMap<String, Pin>()
+        val imagePorts = LinkedHashMap<String, List<Int>>()
+        val bytes = HashMap<String, Long>()
+        val entrypoints = HashMap<String, List<String>>()
+        val lines = ArrayList<ComposeCore.Line>()
+        for ((ref, s) in first) {
+            val kept = stored?.pins?.get(ref)
+            if (kept != null) {
+                pins[ref] = kept
+                imagePorts[ref] = stored.imagePorts[ref].orEmpty()
+                if (!online) continue
+            }
+            try {
+                val digest = kept?.digest
+                    ?: requested[ref]?.digest?.takeIf { ComposeCore.repository(it) == ComposeCore.repository(ref) }
+                    ?: resolve(ComposeCore.pullRef(ref))
+                val info = inspect(digest)
+                if (kept == null) {
+                    pins[ref] = Pin(digest, ComposeCore.followed(ref))
+                    imagePorts[ref] = info.ports
+                }
+                bytes[ref] = info.bytes
+                entrypoints[ref] = info.entrypoint
+                if (info.bytes >= BIG_IMAGE) lines += ComposeCore.Line(ComposeCore.LEVEL_WARN, "big_image", s.imageLine, s.name)
+            } catch (e: Oci.InspectError) {
+                lines += ComposeCore.Line(ComposeCore.LEVEL_REFUSE, inspectCode(e.code), s.imageLine, s.name)
+            }
+        }
+        for (s in project.services) {
+            val image = entrypoints[s.image] ?: continue
+            if ((s.entrypoint ?: image).firstOrNull() == "/init") {
+                lines += ComposeCore.Line(ComposeCore.LEVEL_WARN, "init_entrypoint", s.imageLine, s.name)
+            }
+        }
+        return Images(pins, imagePorts, bytes, lines)
+    }
+
+    /**
+     * The report code of an [Oci.InspectError] code: `inspect_<code>`. A reference [Oci] cannot
+     * parse is the compose file's `image_bad`; a code this list does not know reads as
+     * `inspect_network`.
+     */
+    fun inspectCode(code: String): String =
+        if (code == "ref_bad") "image_bad" else "inspect_$code".takeIf { it in ComposeCore.CODES } ?: "inspect_network"
+
+    /** A service as the report lists it: its written [image] (null without one), [pinned] reference, image [size]. */
+    data class ServiceRow(val name: String, val image: String?, val pinned: String?, val size: String?, val adapted: Boolean)
+
+    /**
+     * What Check returns, and what create and edit save. [assigned]: real ports by guest port;
+     * [ports]: the same as report rows. [uiPort] is the suggested Open button port.
+     */
+    class Report(
+        val name: String, val size: String, val files: List<String>, val services: List<ServiceRow>,
+        val lines: List<ComposeCore.Line>, val ports: List<ComposeCore.PortRow>, val uiPort: Int?,
+        val pins: Map<String, Pin>, val imagePorts: Map<String, List<Int>>, val assigned: Map<Int, PortAssignment>,
+    ) {
+        /** No refusal: the module can be saved. */
+        val ok: Boolean get() = lines.none { it.level == ComposeCore.LEVEL_REFUSE }
+
+        /** Guest ports the Open button may use. */
+        val published: List<Int> get() = ports.filter { it.published }.map { it.guest }
+
+        /** The module a save stores. */
+        fun app(id: String, name: String, texts: Texts, uiPort: Int?) =
+            ComposeApp(id, name, texts.compose, texts.files, pins, imagePorts, assigned, uiPort, size)
+
+        fun json(): JSONObject = JSONObject()
+            .put("ok", ok).put("name", name).put("size", size)
+            .put("files", JSONArray(files))
+            .put("services", JSONArray(services.map { s ->
+                JSONObject().put("name", s.name).put("image", s.image ?: JSONObject.NULL).put("pinned", s.pinned ?: JSONObject.NULL)
+                    .put("size", s.size ?: JSONObject.NULL).put("adapted", s.adapted)
+            }))
+            .put("lines", linesJson(lines))
+            .put("ports", JSONArray(ports.map { p ->
+                JSONObject().put("guest", p.guest).put("real", p.real).put("wanted", p.wanted ?: JSONObject.NULL)
+                    .put("published", p.published).put("loopback", p.loopback).put("service", p.service)
+            }))
+            .put("uiPort", uiPort ?: JSONObject.NULL)
+            .put("pins", JSONObject().also { o ->
+                pins.forEach { (ref, pin) -> o.put(ref, JSONObject().put("digest", pin.digest).put("follow", pin.follow)) }
+            })
+    }
+
+    /** Report lines as JSON: `{level, code, line, service, params}`, service null for the whole file. */
+    fun linesJson(lines: List<ComposeCore.Line>): JSONArray = JSONArray(lines.map { l ->
+        JSONObject().put("level", l.level).put("code", l.code).put("line", l.line).put("service", l.service ?: JSONObject.NULL)
+            .put("params", JSONObject().also { p -> l.params.forEach { (k, v) -> p.put(k, v) } })
+    })
+
+    /**
+     * The report for [project] with its [images]. [stored] is the module being edited, or null:
+     * its real ports stay ([ComposeCore.assignPorts]), its name and a still published UI port are
+     * suggested, and its size stands when no image was read. [taken] leaves the module out.
+     * [probe] says whether something on the phone holds a port; while the module is [running],
+     * its own real ports are not asked about (its processes hold them). The suggested UI port is
+     * otherwise the first published guest port; the name is the compose `name:`, else the first
+     * service's name in the file.
+     */
+    fun report(
+        project: ComposeCore.Project, images: Images, stored: ComposeApp?, taken: Map<Int, String>,
+        running: Boolean, probe: (Int) -> Boolean, adaptations: List<ComposeCore.Adaptation>,
+    ): Report {
+        val own = if (running && stored != null) stored.ports.values.mapTo(HashSet()) { it.real } else emptySet()
+        val assigned = ComposeCore.assignPorts(project, images.imagePorts, stored?.ports.orEmpty(), taken) { it !in own && probe(it) }
+        val rows = ComposeCore.portRows(project, images.imagePorts, assigned.ports)
+        val published = rows.filter { it.published }.map { it.guest }
+        val services = project.services.map { s ->
+            ServiceRow(s.name, s.image.ifEmpty { null }, images.pins[s.image]?.digest,
+                images.bytes[s.image]?.let(ComposeCore::sizeLabel), ComposeCore.adaptationFor(s, adaptations) != null)
+        }
+        val size = when {
+            images.pins.isEmpty() -> ""
+            images.pins.keys.all { it in images.bytes } -> ComposeCore.sizeLabel(images.pins.keys.sumOf { images.bytes.getValue(it) })
+            else -> stored?.size.orEmpty()
+        }
+        val name = stored?.name
+            ?: (project.name ?: project.services.minByOrNull { it.line }?.original).orEmpty().trim().take(CustomAppsCore.MAX_NAME).trim()
+        return Report(
+            name, size, project.envFiles, services,
+            project.lines + ComposeCore.adaptationLines(project, adaptations) + images.lines + assigned.lines,
+            rows, stored?.uiPort?.takeIf { it in published } ?: published.firstOrNull(),
+            images.pins, images.imagePorts, assigned.ports,
+        )
     }
 }

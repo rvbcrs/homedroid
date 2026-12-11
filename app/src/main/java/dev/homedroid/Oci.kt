@@ -112,7 +112,46 @@ class Oci(
      * Reads [ref]'s manifest and config only (no layers), within [deadlineMs]. Meant for a
      * request thread: short timeouts, no waiting on rate limits.
      */
-    fun inspect(ref: String, deadlineMs: Long = 20_000): ImageInfo {
+    fun inspect(ref: String, deadlineMs: Long = 20_000): ImageInfo = bounded(ref, deadlineMs) { image, bound ->
+        var manifest = fetchJson(image, "manifests/${image.reference}", MANIFEST_TYPES, bound)
+        val index = manifest.has("manifests")
+        if (index) {
+            val digest = pickManifest(manifest, arch) ?: throw InspectError("no_arch", "$ref has no linux/$arch image")
+            manifest = fetchJson(image, "manifests/$digest", MANIFEST_TYPES, bound)
+        }
+        val layers = manifest.optJSONArray("layers")
+        for (i in 0 until (layers?.length() ?: 0)) {
+            val type = layers!!.getJSONObject(i).optString("mediaType")
+            if (!supportsLayer(type)) throw InspectError("layer_unsupported", "unsupported layer type $type")
+        }
+        val configDigest = manifest.getJSONObject("config").getString("digest")
+        val config = fetchJson(image, "blobs/$configDigest", "*/*", bound)
+        if (!index) checkConfigArch(config, arch, ref)
+        imageInfo(manifest, config.optJSONObject("config") ?: JSONObject())
+    }
+
+    /**
+     * The digest [ref]'s tag points to, as `<repository as written>@sha256:<hex>` ([pinnedRef]):
+     * the hash of the index or manifest the registry serves for it, so one pin covers every CPU
+     * ([inspect] and [pull] choose the architecture later). A reference that already carries a
+     * digest is returned with that digest, without a request. Within [deadlineMs]; throws
+     * [InspectError] like [inspect].
+     */
+    fun resolve(ref: String, deadlineMs: Long = 20_000): String = bounded(ref, deadlineMs) { image, bound ->
+        if (DIGEST.matches(image.reference)) {
+            pinnedRef(ref, image.reference)
+        } else {
+            val bytes = fetchBytes(image, "manifests/${image.reference}", MANIFEST_TYPES, bound)
+            JSONObject(String(bytes, Charsets.UTF_8))   // a manifest or an index, not some other page
+            pinnedRef(ref, digestOf(bytes))
+        }
+    }
+
+    /**
+     * Runs [block] for [ref] within [deadlineMs]: a reference that cannot be parsed is `ref_bad`,
+     * and any other failure that is not already an [InspectError] is `network`.
+     */
+    private fun <T> bounded(ref: String, deadlineMs: Long, block: (ImageRef, Bound) -> T): T {
         val bound = Bound(System.currentTimeMillis() + deadlineMs)
         val image = try {
             if (ref.isEmpty() || ref.any { it.isWhitespace() || it.isISOControl() }) throw IllegalArgumentException(ref)
@@ -121,21 +160,7 @@ class Oci(
             throw InspectError("ref_bad", "bad image reference")
         }
         try {
-            var manifest = fetchJson(image, "manifests/${image.reference}", MANIFEST_TYPES, bound)
-            val index = manifest.has("manifests")
-            if (index) {
-                val digest = pickManifest(manifest, arch) ?: throw InspectError("no_arch", "$ref has no linux/$arch image")
-                manifest = fetchJson(image, "manifests/$digest", MANIFEST_TYPES, bound)
-            }
-            val layers = manifest.optJSONArray("layers")
-            for (i in 0 until (layers?.length() ?: 0)) {
-                val type = layers!!.getJSONObject(i).optString("mediaType")
-                if (!supportsLayer(type)) throw InspectError("layer_unsupported", "unsupported layer type $type")
-            }
-            val configDigest = manifest.getJSONObject("config").getString("digest")
-            val config = fetchJson(image, "blobs/$configDigest", "*/*", bound)
-            if (!index) checkConfigArch(config, arch, ref)
-            return imageInfo(manifest, config.optJSONObject("config") ?: JSONObject())
+            return block(image, bound)
         } catch (e: InspectError) {
             throw e
         } catch (e: IOException) {
@@ -177,7 +202,11 @@ class Oci(
     }
 
     private fun fetchJson(image: ImageRef, path: String, accept: String, bound: Bound? = null) =
-        open(image, path, accept, bound).use { JSONObject(readBody(it, bound).toString(Charsets.UTF_8)) }
+        JSONObject(fetchBytes(image, path, accept, bound).toString(Charsets.UTF_8))
+
+    /** The response body as served: a manifest's digest is the hash of exactly these bytes. */
+    private fun fetchBytes(image: ImageRef, path: String, accept: String, bound: Bound? = null): ByteArray =
+        open(image, path, accept, bound).use { readBody(it, bound) }
 
     /** Reads a small response; with a [bound] it also stops at the deadline and at [MAX_BODY] bytes. */
     private fun readBody(input: InputStream, bound: Bound?): ByteArray {
@@ -292,6 +321,23 @@ class Oci(
                 null
             }
         }
+
+        /** `sha256:<hex>` of a manifest or index as the registry served it: its content digest. */
+        internal fun digestOf(manifestBytes: ByteArray): String =
+            "sha256:" + MessageDigest.getInstance("SHA-256").digest(manifestBytes).joinToString("") { "%02x".format(it) }
+
+        /**
+         * [written] pinned to [digest]: the tag (and any digest) dropped, the registry and repository
+         * kept as written. `ghcr.io/a/b:release` becomes `ghcr.io/a/b@sha256:…`, `postgres` becomes
+         * `postgres@sha256:…`; a registry port is not a tag.
+         */
+        fun pinnedRef(written: String, digest: String): String {
+            val name = written.substringBefore('@')
+            val colon = name.lastIndexOf(':')
+            return (if (colon > name.lastIndexOf('/')) name.substring(0, colon) else name) + "@" + digest
+        }
+
+        private val DIGEST = Regex("sha256:[0-9a-f]{64}")
 
         /** True when [dir] already holds [expectedRef] with an intact image config. */
         fun isUpToDate(dir: File, expectedRef: String): Boolean =

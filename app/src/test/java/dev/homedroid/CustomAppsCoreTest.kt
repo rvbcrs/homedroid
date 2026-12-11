@@ -253,6 +253,37 @@ class CustomAppsCoreTest {
         val other = CustomApp("custom-other", "Other", "a/b:1", null, false, emptyList(), emptyMap(), emptyList(), "")
         assertFalse("Other" in CustomAppsCore.takenPorts(emptyMap(), emptyMap(), emptySet(), listOf(other), null).values)
     }
+    @Test fun takenPortsIncludesCompose() {
+        val photos = ComposeApp("custom-photos", "Photos", "services: {}", emptyMap(), emptyMap(), emptyMap(),
+            mapOf(8080 to PortAssignment(12283, 2283), 5432 to PortAssignment(20000, null), 3000 to PortAssignment(21000, null)),
+            uiPort = 8080, size = "")
+        val kuma = CustomAppsCore.fromJson(def())
+        val taken = CustomAppsCore.takenPorts(
+            builtin = mapOf(2283 to "Immich"), deploys = emptyMap(), reserved = setOf(8800),
+            custom = listOf(kuma), exceptId = null, compose = listOf(photos))
+        // Every real port, internal ones too, owned by the module's name; guest ports are not taken.
+        assertEquals("Photos", taken[12283]); assertEquals("Photos", taken[20000]); assertEquals("Photos", taken[21000])
+        assertEquals("Immich", taken[2283]); assertEquals("builtin", taken[5432]); assertNull(taken[8080])
+        assertEquals("Uptime Kuma", taken[3001])
+        // The module being edited is left out, whichever kind it is.
+        val editing = CustomAppsCore.takenPorts(mapOf(2283 to "Immich"), emptyMap(), emptySet(), listOf(kuma), "custom-photos", listOf(photos))
+        for (port in listOf(12283, 20000, 21000)) assertNull("$port", editing[port])
+        assertEquals("Uptime Kuma", editing[3001])
+        assertEquals("Photos", CustomAppsCore.takenPorts(emptyMap(), emptyMap(), emptySet(), listOf(kuma), "custom-kuma", listOf(photos))[20000])
+        // A compose module's port that is also a built-in internal port keeps the module's name.
+        val onBuiltin = photos.copy(ports = mapOf(6379 to PortAssignment(6379, 6379)))
+        assertEquals("Photos", CustomAppsCore.takenPorts(emptyMap(), emptyMap(), emptySet(), emptyList(), null, listOf(onBuiltin))[6379])
+    }
+    @Test fun theModuleLimitCountsBothKinds() {
+        assertFalse(CustomAppsCore.limitReached(images = 0, compose = 0))
+        assertFalse(CustomAppsCore.limitReached(images = CustomAppsCore.MAX_APPS - 1, compose = 0))
+        assertFalse(CustomAppsCore.limitReached(images = 0, compose = CustomAppsCore.MAX_APPS - 1))
+        assertFalse(CustomAppsCore.limitReached(images = 16, compose = 15))
+        assertTrue(CustomAppsCore.limitReached(images = 16, compose = 16))
+        assertTrue(CustomAppsCore.limitReached(images = CustomAppsCore.MAX_APPS, compose = 0))
+        assertTrue(CustomAppsCore.limitReached(images = 0, compose = CustomAppsCore.MAX_APPS))
+        assertTrue(CustomAppsCore.limitReached(images = 20, compose = 20))
+    }
     @Test fun theOwnerCodesAreWhatTheDashboardTranslates() {
         assertEquals("builtin", CustomAppsCore.OWNER_BUILTIN)
         assertEquals("homedroid", CustomAppsCore.OWNER_HOMEDROID)

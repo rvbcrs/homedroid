@@ -325,6 +325,32 @@ class OciTest {
         assertEquals("host setpriv", File(outside, "setpriv").readText())
     }
 
+    @Test fun digestOf() {
+        assertEquals("sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", Oci.digestOf("abc".toByteArray()))
+        assertEquals("sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", Oci.digestOf(ByteArray(0)))
+    }
+
+    @Test fun pinnedRef() {
+        val d = "sha256:" + "a".repeat(64)
+        assertEquals("ghcr.io/a/b@$d", Oci.pinnedRef("ghcr.io/a/b:release", d))
+        assertEquals("postgres@$d", Oci.pinnedRef("postgres", d))
+        // A registry port is not a tag, and a written digest gives way to the new one.
+        assertEquals("localhost:5000/team/app@$d", Oci.pinnedRef("localhost:5000/team/app:1", d))
+        assertEquals("localhost:5000/app@$d", Oci.pinnedRef("localhost:5000/app", d))
+        assertEquals("postgres@$d", Oci.pinnedRef("postgres:16@sha256:" + "b".repeat(64), d))
+    }
+
+    @Test fun resolveKeepsAWrittenDigestWithoutAskingTheRegistry() {
+        val d = "sha256:" + "c".repeat(64)
+        // No network in unit tests: a request would fail with "network".
+        assertEquals("postgres@$d", Oci("arm64").resolve("postgres@$d"))
+        assertEquals("ghcr.io/a/b@$d", Oci("arm64").resolve("ghcr.io/a/b@$d"))
+        for (bad in listOf("", "a b:1", "x\n:1")) {
+            val code = try { Oci("arm64").resolve(bad); "" } catch (e: Oci.InspectError) { e.code }
+            assertEquals(bad, "ref_bad", code)
+        }
+    }
+
     @Test fun aPullsUnfinishedFolderSitsBesideTheImage() {
         val dest = File(tmp.root, "images/custom-kuma-server")
         val partial = Oci.partialDir(dest)

@@ -40,7 +40,7 @@ object CustomAppsCore {
     val BUILTIN_INTERNAL_PORTS = setOf(1053, 3306, 5010, 5095, 5432, 6379, 6380, 8443, 8853, 22000)
 
     private const val MAX_REF = 255
-    private const val MAX_NAME = 40
+    internal const val MAX_NAME = 40
     private const val MAX_ID_BASE = 32
     private const val MAX_VOLUMES = 16
     private const val MAX_PATH = 255
@@ -363,22 +363,27 @@ object CustomAppsCore {
 
     /**
      * Every port a custom module may not use, with its owner. A port with several owners keeps the
-     * most specific one: built-in module names, deployments and custom modules before
-     * [OWNER_BUILTIN] and [OWNER_HOMEDROID]. [exceptId] (the module being edited) is left out.
+     * most specific one: built-in module names, deployments, image modules and every real port of
+     * a [compose] module (internal ones too) before [OWNER_BUILTIN] and [OWNER_HOMEDROID].
+     * [exceptId] (the module being edited, of either kind) is left out.
      */
     fun takenPorts(
         builtin: Map<Int, String>, deploys: Map<Int, String>, reserved: Set<Int>,
-        custom: List<CustomApp>, exceptId: String?,
+        custom: List<CustomApp>, exceptId: String?, compose: List<ComposeApp> = emptyList(),
     ): Map<Int, String> {
         val out = LinkedHashMap<Int, String>()
         fun add(port: Int, owner: String) { if (port !in out) out[port] = owner }
         builtin.forEach { (port, name) -> add(port, name) }
         deploys.forEach { (port, name) -> add(port, name) }
         custom.filter { it.id != exceptId }.forEach { c -> c.port?.let { add(effectivePort(it), c.name) } }
+        compose.filter { it.id != exceptId }.forEach { c -> c.ports.values.forEach { add(it.real, c.name) } }
         BUILTIN_INTERNAL_PORTS.forEach { add(it, OWNER_BUILTIN) }
         reserved.forEach { add(it, OWNER_HOMEDROID) }
         return out
     }
+
+    /** True when [images] image modules and [compose] compose modules leave no room for another ([MAX_APPS] in all). */
+    fun limitReached(images: Int, compose: Int): Boolean = images + compose >= MAX_APPS
 
     /** What follows a saved edit: the update job, a reconcile, or nothing. */
     enum class EditAction { UPDATE, RECONCILE, NONE }

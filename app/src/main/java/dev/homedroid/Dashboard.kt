@@ -415,7 +415,9 @@ class Dashboard(private val ctx: Context) {
                 .put("storageDir", cfg.storageDir(a) ?: JSONObject.NULL)
                 .put("sharedWith", jsonArray(apps.sharing(a).map { it.name }))
                 .put("setupNotice", SetupNoticeCore.visible(a.setupNotice, installed, apps.dataDir(a)))
-            if (a.custom) o.put("custom", true).put("image", a.images["server"])
+            // A compose module's service count is the length of "services" below.
+            if (a.compose) o.put("custom", true).put("compose", true)
+            else if (a.custom) o.put("custom", true).put("image", a.images["server"])
             var mcState: MinecraftCore.State? = null
             if (installed) {
                 AppUpdates.statusFor(ctx, apps, alpine, a)?.let { o.put("update", it.toJson()) }
