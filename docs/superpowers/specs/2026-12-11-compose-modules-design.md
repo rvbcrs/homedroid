@@ -301,10 +301,13 @@ does. Top-level `secrets:` and `configs:` with `file:` become binds of that file
 under `files/`) at `/run/secrets/<name>` or the config's target; other sources are refused.
 
 **Service hostnames.** Every service name, `container_name`, `hostname`, `links` alias and
-`networks.*.aliases` entry resolves to `127.0.0.1` (and `::1`) inside every service of the
+`networks.*.aliases` entry resolves to `127.0.0.1` inside every service of the
 module, through a generated hosts file bound over `/etc/hosts`. `extra_hosts` entries are added;
 `host-gateway` becomes `127.0.0.1`. The file lives in the module's data folder at a fixed path,
-so the `Spec` stays the same when its content changes.
+so the `Spec` stays the same when its content changes. Changed 2026-12-11: aliases are listed on
+`127.0.0.1` only, not `::1`, because Task 1 showed that a dual-stack listener behind a
+loopback-only port map entry binds `::ffff:127.0.0.1` and does not answer on `::1`, while
+clients try `::1` first.
 
 **Start order.** Services are ordered by `depends_on` (a cycle is a refusal). Conditions are
 not waited for: a service that starts before its database is ready exits and is restarted by

@@ -934,22 +934,23 @@ object ComposeCore {
     private const val HOSTS_LINE = 255
 
     /**
-     * The module's `/etc/hosts`: localhost, every alias of [project] on 127.0.0.1 and ::1 (split
-     * over several lines when long), then its `extra_hosts`.
+     * The module's `/etc/hosts`: localhost, every alias of [project] on 127.0.0.1 (split over
+     * several lines when long), then its `extra_hosts`. Aliases are not listed on ::1: clients
+     * try ::1 first, and a dual-stack listener behind a loopback-only port map entry binds
+     * `::ffff:127.0.0.1`, so it answers on 127.0.0.1 only.
      */
     fun hostsFile(project: Project): String {
-        val chunks = ArrayList<String>()
-        val chunk = StringBuilder()
-        for (alias in project.aliases) {
-            if (chunk.isNotEmpty() && "127.0.0.1".length + chunk.length + 1 + alias.length > HOSTS_LINE) {
-                chunks += chunk.toString()
-                chunk.setLength(0)
-            }
-            chunk.append(' ').append(alias)
-        }
-        if (chunk.isNotEmpty()) chunks += chunk.toString()
         val out = StringBuilder("127.0.0.1 localhost\n::1 localhost\n")
-        for (ip in listOf("127.0.0.1", "::1")) for (c in chunks) out.append(ip).append(c).append('\n')
+        val line = StringBuilder()
+        for (alias in project.aliases) {
+            if (line.isNotEmpty() && line.length + 1 + alias.length > HOSTS_LINE) {
+                out.append(line).append('\n')
+                line.setLength(0)
+            }
+            if (line.isEmpty()) line.append("127.0.0.1")
+            line.append(' ').append(alias)
+        }
+        if (line.isNotEmpty()) out.append(line).append('\n')
         for ((host, ip) in project.extraHosts) out.append(ip).append(' ').append(host).append('\n')
         return out.toString()
     }

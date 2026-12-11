@@ -684,6 +684,7 @@ class ComposeCoreTest {
 
         val hosts = o.getString("hosts").lines()
         assertTrue(hosts.toString(), hosts.any { l -> l.split(' ').let { it[0] == "127.0.0.1" && "database" in it && "immich_postgres" in it } })
+        assertEquals(listOf("::1 localhost"), hosts.filter { it.startsWith("::1 ") })
 
         val update = o.getJSONObject("update")
         assertEquals("oci", update.getString("kind"))
@@ -798,16 +799,16 @@ class ComposeCoreTest {
         assertTrue(lines.toString(), "127.0.0.1 localhost" in lines)
         assertTrue(lines.toString(), "::1 localhost" in lines)
         assertTrue(lines.toString(), "127.0.0.1 web site" in lines)
-        assertTrue(lines.toString(), "::1 web site" in lines)
+        // Aliases are on 127.0.0.1 only: ::1 carries localhost alone.
+        assertEquals(listOf("::1 localhost"), lines.filter { it.startsWith("::1 ") })
         assertTrue(ComposeCore.hostsFile(p).endsWith("\n"))
         // Long alias lists are split, so musl's 512-byte line buffer reads every name.
         val names = (1..8).map { "s$it-" + "x".repeat(60) }
         val big = project("services:\n" + names.joinToString("") { "  $it:\n    image: x:1\n    hostname: h$it\n" })
         val hostLines = ComposeCore.hostsFile(big).lines().filter { it.isNotEmpty() }
         assertTrue(hostLines.all { it.length < 512 })
-        for (ip in listOf("127.0.0.1", "::1")) {
-            assertEquals(big.aliases, hostLines.filter { it.startsWith("$ip ") }.flatMap { it.split(' ').drop(1) }.toSet() - "localhost")
-        }
+        assertEquals(big.aliases, hostLines.filter { it.startsWith("127.0.0.1 ") }.flatMap { it.split(' ').drop(1) }.toSet() - "localhost")
+        assertEquals(listOf("::1 localhost"), hostLines.filter { it.startsWith("::1 ") })
     }
 
     @Test fun adaptationsAssetParses() {
