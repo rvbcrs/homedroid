@@ -13,7 +13,7 @@ object ComposeEnvCore {
     private fun isNameStart(c: Char) = c in 'A'..'Z' || c in 'a'..'z' || c == '_'
     private fun isNameChar(c: Char) = isNameStart(c) || c in '0'..'9'
 
-    private fun normalize(text: String) = text.removePrefix("﻿").replace("\r\n", "\n").replace('\r', '\n')
+    private fun normalize(text: String) = text.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
 
     // ---- .env files ----
 

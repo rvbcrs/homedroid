@@ -22,7 +22,7 @@ object YamlCore {
         if (text.length > MAX_BYTES || text.toByteArray(Charsets.UTF_8).size > MAX_BYTES) {
             throw Error("yaml_too_big", 1)
         }
-        val normalized = text.removePrefix("﻿").replace("\r\n", "\n").replace('\r', '\n')
+        val normalized = text.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
         return YamlParser(normalized).parseDocument()
     }
 }
@@ -638,9 +638,9 @@ private class YamlParser(private val src: String) {
             'v' -> sb.append('\u000b')
             ' ', '"', '/', '\\' -> sb.append(e)
             'N' -> sb.append('\u0085')
-            '_' -> sb.append(' ')
-            'L' -> sb.append(' ')
-            'P' -> sb.append(' ')
+            '_' -> sb.append('\u00A0')
+            'L' -> sb.append('\u2028')
+            'P' -> sb.append('\u2029')
             '\n' -> {
                 while (pos < src.length && (src[pos] == ' ' || src[pos] == '\t')) pos++
             }

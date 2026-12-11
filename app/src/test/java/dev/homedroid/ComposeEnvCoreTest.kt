@@ -137,7 +137,7 @@ class ComposeEnvCoreTest {
     }
 
     @Test fun envFileCrlfBom() {
-        val m = ComposeEnvCore.parseEnvFile("﻿A=1\r\nB=\"two\"\r\r\nC=\${A}3\r\n")
+        val m = ComposeEnvCore.parseEnvFile("\uFEFFA=1\r\nB=\"two\"\r\r\nC=\${A}3\r\n")
         assertEquals("1", m["A"])
         assertEquals("two", m["B"])
         assertEquals("13", m["C"])
