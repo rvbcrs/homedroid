@@ -13,7 +13,8 @@ import java.util.concurrent.TimeUnit
  * port, so every module is reachable at 100.x.y.z:<port> (or <hostname>:<port> with MagicDNS).
  * DNS is the exception: an app can't listen on 53, so our tailscaled (patched, see
  * native/patches/tailscale-local-port-map.patch) sends port 53 to [DNS_PORT], where AdGuard
- * Home answers. Tailnet devices can then use the phone as their DNS server.
+ * Home answers. Tailnet devices can then use the phone as their DNS server. The same patch
+ * refuses tailnet connections to [LOCAL_PORT_DENY], the internal ports of compose modules.
  * Settings are applied with `tailscale up --reset`, so the dashboard is the source of truth;
  * status is read straight from tailscaled's local API over its Unix socket.
  */
@@ -34,7 +35,7 @@ class Tailscale(private val p: Paths, private val c: Config) {
                 "--socket=${socket.path}", "--port=0",
             ) + proxy,
             mapOf("TS_LOGS_DIR" to File(dir, "logs").path, "XDG_CACHE_HOME" to File(dir, "cache").path,
-                "TS_LOCAL_PORT_MAP" to "53=$DNS_PORT"),
+                "TS_LOCAL_PORT_MAP" to "53=$DNS_PORT", "TS_LOCAL_PORT_DENY" to LOCAL_PORT_DENY),
         )
     }
 
@@ -172,6 +173,12 @@ class Tailscale(private val p: Paths, private val c: Config) {
         const val PROXY_PORT = 1055
         /** Where AdGuard Home serves plain DNS; see apps.json. */
         const val DNS_PORT = 1053
+        /**
+         * Ports the patched tailscaled refuses to tailnet peers: the real ports of internal
+         * compose ports, which are bound to loopback only. Fixed, so the tailscaled [Spec] does
+         * not change when compose modules come and go; published ports stay reachable.
+         */
+        val LOCAL_PORT_DENY = ComposeCore.INTERNAL_RANGE.let { "${it.first}-${it.last}" }
         private val LOCK = Any()
 
         /** The last error from applying settings, until the next successful apply. */

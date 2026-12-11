@@ -1,5 +1,7 @@
---- a/wgengine/netstack/netstack.go	2026-10-02 04:37:06.404790300 +0600
-+++ b/wgengine/netstack/netstack.go	2026-10-02 04:37:07.181828800 +0600
+diff --git a/wgengine/netstack/netstack.go b/wgengine/netstack/netstack.go
+index 17ba3df..01e4937 100644
+--- a/wgengine/netstack/netstack.go
++++ b/wgengine/netstack/netstack.go
 @@ -16,6 +16,7 @@
  	"net/netip"
  	"runtime"
@@ -8,7 +10,15 @@
  	"sync"
  	"sync/atomic"
  	"time"
-@@ -1527,6 +1528,33 @@
+@@ -349,6 +350,7 @@ func Create(logf logger.Logf, tundev *tstun.Wrapper, e wgengine.Engine, mc *magi
+ 	if dialer == nil {
+ 		return nil, errors.New("nil Dialer")
+ 	}
++	logLocalPortDeny(logf)
+ 	ipstack := stack.New(stack.Options{
+ 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
+ 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol, icmp.NewProtocol4, icmp.NewProtocol6},
+@@ -1527,6 +1529,33 @@ func netaddrIPFromNetstackIP(s tcpip.Address) netip.Addr {
  	ipv6Loopback = netip.MustParseAddr("::1")
  )
  
@@ -42,7 +52,7 @@
  func (ns *Impl) acceptTCP(r *tcp.ForwarderRequest) {
  	reqDetails := r.ID()
  	if debugNetstack() {
-@@ -1727,7 +1755,11 @@
+@@ -1727,7 +1756,16 @@ func (ns *Impl) acceptTCP(r *tcp.ForwarderRequest) {
  	case isTailscaleIP:
  		dialIP = ipv4Loopback
  	}
@@ -52,10 +62,15 @@
 +		localPort = mapLocalPort(localPort)
 +	}
 +	dialAddr := netip.AddrPortFrom(dialIP, localPort)
++	if localPortDenied(dialAddr) {
++		ns.logf("netstack: refusing TCP connection to denied local port %v from %v", dialAddr, clientRemoteAddrPort)
++		r.Complete(true) // sends a RST
++		return
++	}
  
  	if !ns.forwardTCP(getConnOrReset, clientRemoteIP, &wq, dialAddr, isLocal) {
  		r.Complete(true) // sends a RST
-@@ -2066,7 +2098,7 @@
+@@ -2066,7 +2104,7 @@ func (ns *Impl) forwardUDP(client *gonet.UDPConn, clientAddr, dstAddr netip.Addr
  	isLocal := ns.isLocalIP(dstAddr.Addr())
  	isLoopback := dstAddr.Addr() == ipv4Loopback || dstAddr.Addr() == ipv6Loopback
  	if isLocal {
@@ -64,3 +79,470 @@
  		backendListenAddr = &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: int(srcPort)}
  	} else if isLoopback {
  		ip := net.IP(ipv4Loopback.AsSlice())
+@@ -2095,6 +2133,12 @@ func (ns *Impl) forwardUDP(client *gonet.UDPConn, clientAddr, dstAddr netip.Addr
+ 			backendListenAddr = &net.UDPAddr{IP: net.ParseIP("::"), Port: int(srcPort)}
+ 		}
+ 	}
++	if localPortDenied(backendRemoteAddr.AddrPort()) {
++		// Close the client endpoint: nothing else would (see the 4via6 guard above).
++		ns.logf("netstack: refusing UDP flow to denied local port %v from %v", backendRemoteAddr, clientAddr)
++		client.Close()
++		return
++	}
+ 
+ 	backendConn, err := net.ListenUDP("udp", backendListenAddr)
+ 	if err != nil {
+diff --git a/wgengine/netstack/netstack_local_port_deny.go b/wgengine/netstack/netstack_local_port_deny.go
+new file mode 100644
+index 0000000..23a8be7
+--- /dev/null
++++ b/wgengine/netstack/netstack_local_port_deny.go
+@@ -0,0 +1,141 @@
++// Copyright (c) Tailscale Inc & contributors
++// SPDX-License-Identifier: BSD-3-Clause
++
++package netstack
++
++import (
++	"errors"
++	"fmt"
++	"net/netip"
++	"strconv"
++	"strings"
++
++	"tailscale.com/envknob"
++	"tailscale.com/types/logger"
++)
++
++// localPortDeny lists local ports that tailnet peers must not reach (Homedroid: the
++// internal ports of compose modules, which are bound to loopback only so the LAN can't
++// reach them; a database there may trust every loopback client). In userspace mode a
++// tailnet connection to this node's Tailscale IP is forwarded to 127.0.0.1 on the same
++// port (after TS_LOCAL_PORT_MAP), so without this list the whole tailnet could reach them.
++//
++// A TCP connection or UDP flow that netstack would forward to a loopback or unspecified
++// address (a dial to 0.0.0.0 or :: reaches the local host) on a listed port is refused
++// before the dial: TCP gets a RST, the UDP flow is dropped. The port checked is the one
++// dialed, after TS_LOCAL_PORT_MAP.
++//
++// TS_LOCAL_PORT_DENY="20000-20999,5432": comma-separated ports and inclusive ranges.
++// Spaces around entries and around the dash, and empty entries, are ignored.
++//
++// Malformed entries fail closed where the intent is clear, and are logged once at startup:
++//   - a reversed range denies the same ports as the ordered one ("20999-20000");
++//   - a number above 65535 counts as 65535 ("20000-99999" denies 20000-65535).
++//
++// An entry that can't be read at all ("abc", "20000-", "1-2-3") is logged once at startup
++// and ignored. The other entries still apply: a typo never turns the whole list off, and
++// never stops all forwarding (which would take every service off the tailnet).
++var localPortDeny, localPortDenyProblems = parseLocalPortDeny(envknob.String("TS_LOCAL_PORT_DENY"))
++
++// portRange is an inclusive range of ports.
++type portRange struct{ lo, hi uint16 }
++
++type portRanges []portRange
++
++func (rs portRanges) contains(p uint16) bool {
++	for _, r := range rs {
++		if r.lo <= p && p <= r.hi {
++			return true
++		}
++	}
++	return false
++}
++
++// String formats rs the way TS_LOCAL_PORT_DENY is written.
++func (rs portRanges) String() string {
++	parts := make([]string, len(rs))
++	for i, r := range rs {
++		if r.lo == r.hi {
++			parts[i] = strconv.Itoa(int(r.lo))
++		} else {
++			parts[i] = fmt.Sprintf("%d-%d", r.lo, r.hi)
++		}
++	}
++	return strings.Join(parts, ",")
++}
++
++// parseLocalPortDeny parses a TS_LOCAL_PORT_DENY value. problems describes each entry that
++// was read in its fail-closed form or ignored.
++func parseLocalPortDeny(s string) (rs portRanges, problems []string) {
++	for _, entry := range strings.Split(s, ",") {
++		entry = strings.TrimSpace(entry)
++		if entry == "" {
++			continue
++		}
++		r, note, err := parseDenyEntry(entry)
++		if err != nil {
++			problems = append(problems, fmt.Sprintf("ignoring %q: %v", entry, err))
++			continue
++		}
++		if note != "" {
++			problems = append(problems, fmt.Sprintf("reading %q as %s: %s", entry, portRanges{r}, note))
++		}
++		rs = append(rs, r)
++	}
++	return rs, problems
++}
++
++// parseDenyEntry parses one port or "lo-hi" range. note is set when the entry was read in
++// its fail-closed form.
++func parseDenyEntry(entry string) (r portRange, note string, err error) {
++	from, to, isRange := strings.Cut(entry, "-")
++	if !isRange {
++		to = from
++	}
++	lo, loBig, err := parseDenyPort(strings.TrimSpace(from))
++	if err != nil {
++		return r, "", err
++	}
++	hi, hiBig, err := parseDenyPort(strings.TrimSpace(to))
++	if err != nil {
++		return r, "", err
++	}
++	var notes []string
++	if loBig || hiBig {
++		notes = append(notes, "ports above 65535 count as 65535")
++	}
++	if lo > hi {
++		lo, hi = hi, lo
++		notes = append(notes, "reversed range")
++	}
++	return portRange{lo, hi}, strings.Join(notes, ", "), nil
++}
++
++// parseDenyPort parses a decimal port. A number above 65535 returns 65535 with big set.
++func parseDenyPort(s string) (p uint16, big bool, err error) {
++	v, err := strconv.ParseUint(s, 10, 16)
++	if errors.Is(err, strconv.ErrRange) {
++		return 65535, true, nil
++	}
++	if err != nil {
++		return 0, false, fmt.Errorf("not a port or range")
++	}
++	return uint16(v), false, nil
++}
++
++// localPortDenied reports whether netstack must refuse to forward a tailnet flow to dst,
++// the address it is about to dial.
++func localPortDenied(dst netip.AddrPort) bool {
++	ip := dst.Addr().Unmap()
++	return (ip.IsLoopback() || ip.IsUnspecified()) && localPortDeny.contains(dst.Port())
++}
++
++// logLocalPortDeny logs the TS_LOCAL_PORT_DENY list and its malformed entries.
++func logLocalPortDeny(logf logger.Logf) {
++	for _, p := range localPortDenyProblems {
++		logf("netstack: TS_LOCAL_PORT_DENY: %s", p)
++	}
++	if len(localPortDeny) > 0 {
++		logf("netstack: TS_LOCAL_PORT_DENY: refusing tailnet flows to local ports %s", localPortDeny)
++	}
++}
+diff --git a/wgengine/netstack/netstack_local_port_deny_test.go b/wgengine/netstack/netstack_local_port_deny_test.go
+new file mode 100644
+index 0000000..9e79550
+--- /dev/null
++++ b/wgengine/netstack/netstack_local_port_deny_test.go
+@@ -0,0 +1,301 @@
++// Copyright (c) Tailscale Inc & contributors
++// SPDX-License-Identifier: BSD-3-Clause
++
++package netstack
++
++import (
++	"context"
++	"fmt"
++	"net"
++	"net/netip"
++	"testing"
++	"time"
++
++	"gvisor.dev/gvisor/pkg/tcpip"
++	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
++	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
++	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
++	"gvisor.dev/gvisor/pkg/waiter"
++	"tailscale.com/net/netx"
++	"tailscale.com/net/packet"
++	"tailscale.com/net/tsaddr"
++	"tailscale.com/wgengine/filter"
++)
++
++// setLocalPortDeny replaces the parsed TS_LOCAL_PORT_DENY list for one test.
++func setLocalPortDeny(tb testing.TB, s string) {
++	tb.Helper()
++	rs, problems := parseLocalPortDeny(s)
++	if len(problems) > 0 {
++		tb.Fatalf("parseLocalPortDeny(%q) problems: %q", s, problems)
++	}
++	old := localPortDeny
++	localPortDeny = rs
++	tb.Cleanup(func() { localPortDeny = old })
++}
++
++// makeRecordingHangDialer is makeHangDialer, but it also reports the address dialed.
++func makeRecordingHangDialer(tb testing.TB) (netx.DialFunc, chan string) {
++	done := make(chan struct{})
++	tb.Cleanup(func() { close(done) })
++	dialed := make(chan string, 1)
++	fn := func(ctx context.Context, network, address string) (net.Conn, error) {
++		select {
++		case dialed <- address:
++		default:
++		}
++		select {
++		case <-ctx.Done():
++		case <-done:
++		}
++		return nil, fmt.Errorf("canceled")
++	}
++	return fn, dialed
++}
++
++// freeUDPPort returns a loopback UDP port that nothing is bound to.
++func freeUDPPort(tb testing.TB) uint16 {
++	tb.Helper()
++	c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
++	if err != nil {
++		tb.Fatal(err)
++	}
++	defer c.Close()
++	return uint16(c.LocalAddr().(*net.UDPAddr).Port)
++}
++
++func TestLocalPortDeny(t *testing.T) {
++	t.Run("Parse", func(t *testing.T) {
++		cases := []struct {
++			in           string
++			want         string // portRanges.String() of the result
++			wantProblems int
++		}{
++			{"", "", 0},
++			{" , ,", "", 0},
++			{"20000-20999", "20000-20999", 0},
++			{"5432", "5432", 0},
++			{" 20000-20999 , 5432 ,", "20000-20999,5432", 0},
++			{"20000 - 20999", "20000-20999", 0},
++			{"7-7", "7", 0},
++			{"0-1023", "0-1023", 0},
++			// Malformed entries fail closed where the intent is clear, and are reported.
++			{"20999-20000", "20000-20999", 1},
++			{"20000-99999", "20000-65535", 1},
++			{"99999-20000", "20000-65535", 1},
++			{"99999999999999999999999", "65535", 1},
++			// Entries that can't be read are reported and ignored; the others still apply.
++			{"abc,20000-20999", "20000-20999", 1},
++			{"20000-,5432", "5432", 1},
++			{"-20999", "", 1},
++			{"1-2-3,20000-20999", "20000-20999", 1},
++			{"0x5000", "", 1},
++			{"+80", "", 1},
++			{"20000-20999,20000-20999x", "20000-20999", 1},
++			{"20000;20999,5432", "5432", 1},
++			{"a,b,5432", "5432", 2},
++		}
++		for _, tc := range cases {
++			got, problems := parseLocalPortDeny(tc.in)
++			if got.String() != tc.want || len(problems) != tc.wantProblems {
++				t.Errorf("parseLocalPortDeny(%q) = %q, problems %q; want %q with %d problems",
++					tc.in, got.String(), problems, tc.want, tc.wantProblems)
++			}
++		}
++	})
++
++	t.Run("Denied", func(t *testing.T) {
++		setLocalPortDeny(t, "")
++		if localPortDenied(netip.MustParseAddrPort("127.0.0.1:20000")) {
++			t.Errorf("empty list denies 127.0.0.1:20000")
++		}
++
++		setLocalPortDeny(t, "20000-20999,5432")
++		cases := []struct {
++			dst  string
++			want bool
++		}{
++			{"127.0.0.1:20000", true},
++			{"127.0.0.1:20500", true},
++			{"127.0.0.1:20999", true},
++			{"127.0.0.1:5432", true},
++			{"127.0.0.1:19999", false},
++			{"127.0.0.1:21000", false}, // replacement ports stay reachable
++			{"127.0.0.1:21999", false},
++			{"127.0.0.1:8800", false},
++			{"127.0.0.1:53", false},
++			{"[::1]:20000", true},
++			{"[::ffff:127.0.0.1]:20000", true},
++			{"127.0.0.2:20000", true}, // all of 127/8 is loopback
++			{"0.0.0.0:20000", true},   // a dial to the unspecified address reaches loopback
++			{"[::]:20000", true},
++			{"[::1]:21000", false},
++			{"192.168.1.10:20000", false}, // a subnet route to another host
++			{"10.0.0.1:5432", false},
++		}
++		for _, tc := range cases {
++			if got := localPortDenied(netip.MustParseAddrPort(tc.dst)); got != tc.want {
++				t.Errorf("localPortDenied(%s) = %v, want %v", tc.dst, got, tc.want)
++			}
++		}
++	})
++
++	// A tailnet SYN to this node's Tailscale IP on a denied port gets a RST without a dial;
++	// any other port is still forwarded to 127.0.0.1.
++	t.Run("TCP", func(t *testing.T) {
++		setLocalPortDeny(t, "20000-20999")
++		oldMap := localPortMap
++		localPortMap = map[uint16]uint16{2000: 20001, 20002: 21002}
++		t.Cleanup(func() { localPortMap = oldMap })
++
++		self4 := netip.MustParseAddr("100.64.1.2")
++		self6 := tsaddr.Tailscale4To6(self4)
++		client4 := netip.MustParseAddr("100.101.102.103")
++		client6 := tsaddr.Tailscale4To6(client4)
++
++		cases := []struct {
++			name     string
++			dst      netip.AddrPort
++			wantDial string // "" means refused with a RST
++		}{
++			{"InternalFirst", netip.AddrPortFrom(self4, 20000), ""},
++			{"InternalLast", netip.AddrPortFrom(self4, 20999), ""},
++			{"InternalIPv6", netip.AddrPortFrom(self6, 20500), ""},
++			{"MappedIntoInternal", netip.AddrPortFrom(self4, 2000), ""},
++			{"MappedOutOfInternal", netip.AddrPortFrom(self4, 20002), "127.0.0.1:21002"},
++			{"ReplacementFirst", netip.AddrPortFrom(self4, 21000), "127.0.0.1:21000"},
++			{"ReplacementIPv6", netip.AddrPortFrom(self6, 21999), "127.0.0.1:21999"},
++			{"BelowInternal", netip.AddrPortFrom(self4, 19999), "127.0.0.1:19999"},
++		}
++		for _, tc := range cases {
++			t.Run(tc.name, func(t *testing.T) {
++				impl := makeNetstack(t, func(impl *Impl) {
++					impl.ProcessSubnets = false
++					impl.ProcessLocalIPs = true
++					impl.atomicIsLocalIPFunc.Store(looksLikeATailscaleSelfAddress)
++				})
++				dialFn, dialed := makeRecordingHangDialer(t)
++				impl.forwardDialFunc = dialFn
++
++				client := client4
++				var pkt []byte
++				if tc.dst.Addr().Is6() {
++					client = client6
++					pkt = tcp6syn(t, client6, tc.dst.Addr(), 1234, tc.dst.Port())
++				} else {
++					pkt = tcp4syn(t, client4, tc.dst.Addr(), 1234, tc.dst.Port())
++				}
++				var parsed packet.Parsed
++				parsed.Decode(pkt)
++				if resp, _ := impl.injectInbound(&parsed, impl.tundev, nil); resp != filter.DropSilently {
++					t.Fatalf("injectInbound(%v): got %v, want filter.DropSilently", tc.dst, resp)
++				}
++
++				// As in TestAcceptTCPLoopbackForwardVsRST: the in-flight count drops to 0 when
++				// acceptTCP returns without dialing; the dialer reports a forward.
++				inFlightZero := make(chan struct{})
++				go func() {
++					for {
++						impl.mu.Lock()
++						n := impl.connsInFlightByClient[client]
++						impl.mu.Unlock()
++						if n == 0 {
++							close(inFlightZero)
++							return
++						}
++						time.Sleep(time.Millisecond)
++					}
++				}()
++				select {
++				case addr := <-dialed:
++					if tc.wantDial == "" {
++						t.Fatalf("SYN to %v was forwarded to %s; want a RST without a dial", tc.dst, addr)
++					}
++					if addr != tc.wantDial {
++						t.Fatalf("SYN to %v dialed %s, want %s", tc.dst, addr, tc.wantDial)
++					}
++				case <-inFlightZero:
++					if tc.wantDial != "" {
++						t.Fatalf("SYN to %v was refused; want a forward to %s", tc.dst, tc.wantDial)
++					}
++				case <-time.After(5 * time.Second):
++					t.Fatalf("timed out waiting for acceptTCP to handle the SYN to %v", tc.dst)
++				}
++			})
++		}
++	})
++
++	// A tailnet UDP flow to a denied port is dropped before forwardUDP binds a backend socket,
++	// and the client endpoint is closed; any other port still gets a backend socket.
++	t.Run("UDP", func(t *testing.T) {
++		setLocalPortDeny(t, "20000-20999")
++		impl := makeNetstack(t, func(impl *Impl) {
++			impl.atomicIsLocalIPFunc.Store(looksLikeATailscaleSelfAddress)
++		})
++		self := netip.MustParseAddr("100.64.1.2")
++		client := netip.MustParseAddr("100.101.102.103")
++
++		cases := []struct {
++			port        uint16
++			wantForward bool
++		}{
++			{20000, false},
++			{20999, false},
++			{21000, true},
++			{19999, true},
++		}
++		for _, tc := range cases {
++			var wq waiter.Queue
++			ep, err := impl.ipstack.NewEndpoint(udp.ProtocolNumber, ipv4.ProtocolNumber, &wq)
++			if err != nil {
++				t.Fatalf("NewEndpoint: %v", err)
++			}
++			conn := gonet.NewUDPConn(&wq, ep)
++			srcPort := freeUDPPort(t)
++			// forwardUDP binds its backend socket to 127.0.0.1:<client port> and registers it.
++			backend := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), srcPort)
++			dst := netip.AddrPortFrom(self, tc.port)
++
++			returned := make(chan struct{})
++			go func() {
++				impl.forwardUDP(conn, netip.AddrPortFrom(client, srcPort), dst)
++				close(returned)
++			}()
++
++			forwarded := false
++			deadline := time.After(5 * time.Second)
++		wait:
++			for {
++				if _, ok := impl.pm.WhoIsIPPort("udp", backend); ok {
++					forwarded = true
++					break
++				}
++				select {
++				case <-returned:
++					break wait
++				case <-deadline:
++					break wait
++				case <-time.After(time.Millisecond):
++				}
++			}
++
++			if forwarded != tc.wantForward {
++				t.Errorf("UDP to %v: forwarded = %v, want %v", dst, forwarded, tc.wantForward)
++			}
++			if !tc.wantForward {
++				select {
++				case <-returned:
++				default:
++					t.Errorf("UDP to %v: forwardUDP did not return; want the flow dropped", dst)
++				}
++				// ep.Read never blocks: ErrClosedForReceive iff the drop closed the client conn.
++				w := tcpip.SliceWriter(make([]byte, 1))
++				_, rerr := ep.Read(&w, tcpip.ReadOptions{})
++				if _, closed := rerr.(*tcpip.ErrClosedForReceive); !closed {
++					t.Errorf("UDP to %v: client endpoint Read = %v, want ErrClosedForReceive", dst, rerr)
++				}
++			}
++			conn.Close()
++		}
++	})
++}
