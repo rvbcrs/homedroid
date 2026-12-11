@@ -348,7 +348,7 @@ reach theirs.
 | Port | Real port | Bound on |
 | --- | --- | --- |
 | Published `host:container` | `host` as written when it is usable, otherwise assigned (see Conflicts) | All addresses, or `127.0.0.1` when the compose says `127.0.0.1:host:container` |
-| Published container port only (`"3000"`) | Assigned by Homedroid | All addresses |
+| Published container port only (`"3000"`) | Assigned by Homedroid from the replacement range | All addresses |
 | Internal: exposed by the image or listed in `expose:`, not published | Assigned by Homedroid | Loopback only |
 
 - Assigned ports come from a fixed range below 32768, are chosen at the first save, avoid every
@@ -380,8 +380,9 @@ is below 1024, or taken by: a built-in module's UI or internal port (installed o
 Homedroid's own ports, or, when the bind probe finds it in use, another app on the phone
 (probed unless the module itself runs).
 
-- The replacement comes from the same fixed range as internal ports and is stored in `ports`,
-  so it never changes on its own, even if the wanted port later becomes free.
+- The replacement comes from a second fixed range below 32768, separate from the internal one
+  (internal ports are refused from the tailnet, replacements must stay reachable). It is stored
+  in `ports`, so it never changes on its own, even if the wanted port later becomes free.
 - The report shows it on the port's line as a warning naming the owner, for example "2283 is
   the port of the built-in Immich; this module uses 12283". The Open button, domains and the
   card use the real port.
