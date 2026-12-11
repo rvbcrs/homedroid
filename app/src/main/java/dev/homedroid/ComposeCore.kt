@@ -253,6 +253,7 @@ object ComposeCore {
                 byName[name] = original
                 kept += Triple(original, name, e)
             }
+            if (kept.isEmpty()) refuse("no_services", servicesEntry.keyLine, null)
             if (kept.size > MAX_SERVICES) refuse("too_many_services", servicesEntry.keyLine, null)
             val drafts = kept.map { (original, name, e) -> readService(original, name, e) }
             return result(projectName, startOrder(drafts))

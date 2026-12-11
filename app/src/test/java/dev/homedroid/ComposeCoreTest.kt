@@ -444,6 +444,13 @@ class ComposeCoreTest {
             assertLine(it, i, "profile_skipped", 6, "debug")
             assertFalse("debug" in it.aliases)
         }
+        // Every service skipped by a profile leaves nothing to run.
+        project("services:\n  web:\n    image: nginx:1\n    profiles: [prod]\n").let {
+            assertFalse(it.lines.toString(), it.ok)
+            assertTrue(it.services.isEmpty())
+            assertLine(it, i, "profile_skipped", 4, "web")
+            assertLine(it, r, "no_services", 1, null)
+        }
         web("environment:\n  A: \${UNSET_X}").let {
             assertLine(it, i, "var_unset", 5, null, mapOf("name" to "UNSET_X"))
             assertEquals("", it.svc().env["A"])
