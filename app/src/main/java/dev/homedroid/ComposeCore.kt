@@ -22,6 +22,13 @@ object ComposeCore {
     val INTERNAL_RANGE = 20000..20999
     /** Real ports of published guest ports without a usable host port: reachable like any module port. */
     val REPLACEMENT_RANGE = 21000..21999
+    /**
+     * Whether [port], picked for an image module, a deployment, its balancer or SSH, falls inside
+     * [INTERNAL_RANGE], which the patched tailscaled refuses from the tailnet. [current] is the port
+     * the saved settings already use: keeping it is allowed, so existing settings are left alone.
+     */
+    fun internalPortPicked(port: Int, current: Int? = null): Boolean = port != current && port in INTERNAL_RANGE
+
     /** `port_replaced` owner of a host port below 1024, which Android does not let an app bind. */
     const val OWNER_LOW = "low"
     /** `port_replaced` owner of a host port inside [INTERNAL_RANGE], which the tailnet refuses. */

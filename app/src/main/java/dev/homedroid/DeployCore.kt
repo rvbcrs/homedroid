@@ -252,6 +252,26 @@ class PipelineRuns(private val dir: File, private val keep: Int = 20, private va
     }
 }
 
+/** The port rules [Deploys] applies when a deployment is saved; each throws IllegalArgumentException. */
+object DeployPorts {
+    /**
+     * Refuses a deployment [port] outside 1024–65535, in [taken] (the other deployments' ports,
+     * Homedroid's own and SSH's), or picked inside [ComposeCore.INTERNAL_RANGE]. [current] is the
+     * saved deployment's port: keeping it is not refused for the range.
+     */
+    fun checkPort(port: Int, taken: Set<Int>, current: Int?) {
+        require(port in 1024..65535) { "port must be between 1024 and 65535" }
+        require(port !in taken && !ComposeCore.internalPortPicked(port, current)) { "port $port is already used" }
+    }
+
+    /** As [checkPort] for the balancer's [balancerPort]; [port] is the deployment's own. [Balance.parse] checks its bounds. */
+    fun checkBalancerPort(balancerPort: Int, port: Int, taken: Set<Int>, current: Int?) {
+        require(balancerPort != port && balancerPort !in taken && !ComposeCore.internalPortPicked(balancerPort, current)) {
+            "balancer port $balancerPort is already used"
+        }
+    }
+}
+
 /** How a deployment is served from several phones at once. */
 class Balance(val port: Int, val policy: String, val healthUri: String, val interval: Int) {
     fun toJson(): JSONObject = JSONObject().put("port", port).put("policy", policy).put("healthUri", healthUri).put("interval", interval)

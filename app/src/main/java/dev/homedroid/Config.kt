@@ -238,7 +238,7 @@ class Config(ctx: Context) {
     var sshPort: Int
         get() = prefs.getInt("ssh_port", DEFAULT_SSH_PORT).takeIf { validPort(it) } ?: DEFAULT_SSH_PORT
         set(v) {
-            require(validPort(v)) { "port must be between 1024 and 65535" }
+            require(validSshPort(v, sshPort)) { "port must be between 1024 and 65535" }
             prefs.edit().putInt("ssh_port", v).apply()
         }
     val webPort: Int get() = 8080
@@ -248,5 +248,8 @@ class Config(ctx: Context) {
 
         /** Ports an app may listen on, minus the ones Homedroid itself uses. */
         fun validPort(port: Int) = port in 1024..65535 && port != 8800 && port != 8801 && port != 8080
+
+        /** A port the user may pick for SSH: [validPort], and not a new one inside [ComposeCore.INTERNAL_RANGE]. [current]: the SSH port now. */
+        fun validSshPort(port: Int, current: Int) = validPort(port) && !ComposeCore.internalPortPicked(port, current)
     }
 }

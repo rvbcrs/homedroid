@@ -130,6 +130,15 @@ object CustomAppsCore {
         return v
     }
 
+    /**
+     * Throws [Invalid] `port_internal` when [port] is picked inside [ComposeCore.INTERNAL_RANGE]
+     * (see [ComposeCore.internalPortPicked]). [current] is the module's saved port on an edit.
+     * Only create and edit call it: stored modules still load.
+     */
+    fun checkPickedPort(port: Int?, current: Int? = null) {
+        if (port != null && ComposeCore.internalPortPicked(effectivePort(port), current?.let(::effectivePort))) throw Invalid("port_internal")
+    }
+
     private fun port(v: Any?): Int? {
         if (v == null || v == JSONObject.NULL) return null
         if (v !is Int && v !is Long) throw Invalid("port_bad")

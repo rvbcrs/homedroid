@@ -143,6 +143,21 @@ test('a refused port names the port and who holds it, in the page language', () 
   // Without the fields (an older phone), the phone's own text.
   assert.equal(customErrorText(refusal('port_taken', 'Port 3001 is already used by X.', 409), en), 'Port 3001 is already used by X.');
 });
+test('a port in the internal compose range names the range, in the page language', () => {
+  const {customErrorText, customModuleCopy, CUSTOM_ERRORS} = load();
+  assert.equal(CUSTOM_ERRORS.port_internal, 'errPortInternal');
+  const internal = refusal('port_internal', 'Ports 20000–20999 are reserved.', 400, {first: 20000, last: 20999});
+  for (const l of ['en', 'pt-BR', 'ar']) {
+    const text = customErrorText(internal, customModuleCopy[l]);
+    assert.ok(text.includes('20000') && text.includes('20999'), `${l}: ${text}`);
+    assert.doesNotMatch(text, /\{/, l);
+    // The range comes from the phone (ComposeCore.INTERNAL_RANGE), never from the copy.
+    assert.doesNotMatch(customModuleCopy[l].errPortInternal, /\d{4}/, l);
+  }
+  // Without the fields (an older phone), the phone's own text.
+  assert.equal(customErrorText(refusal('port_internal', 'Ports 20000–20999 are reserved.', 400), customModuleCopy.en),
+    'Ports 20000–20999 are reserved.');
+});
 test('Add and install shows the port and its owner, escaped, under the form', async () => {
   const t = load({api: p => { if (p === 'modules/custom/inspect') return KUMA; throw refusal('port_taken', 'Port 3001 is already used by <b>Blog</b>.', 409, {port: 3001, owner: '<b>Blog</b>'}); }});
   await t.customModuleDialog();

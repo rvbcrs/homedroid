@@ -67,7 +67,7 @@ class CustomModules(
             CustomAppsCore.checkRef(body.opt("image") as? String ?: "")
             // An entry the phone cannot read keeps its id: its installed marker and data may still exist.
             val id = CustomAppsCore.idFor((body.opt("name") as? String).orEmpty().trim(), apps.takenCustomIds())
-            CustomAppsCore.fromRequest(body, id)
+            CustomAppsCore.fromRequest(body, id).also { CustomAppsCore.checkPickedPort(it.port) }
         } catch (e: CustomAppsCore.Invalid) {
             return invalid(e)
         }
@@ -94,7 +94,7 @@ class CustomModules(
         val list = apps.custom()
         val old = list.firstOrNull { it.id == id } ?: return notFound(id)
         val app = try {
-            CustomAppsCore.fromRequest(body, id)
+            CustomAppsCore.fromRequest(body, id).also { CustomAppsCore.checkPickedPort(it.port, old.port) }
         } catch (e: CustomAppsCore.Invalid) {
             return invalid(e)
         }
@@ -171,7 +171,10 @@ class CustomModules(
 
     private fun notFound(id: String) = error(404, "not_found", "No custom module $id")
 
-    private fun invalid(e: CustomAppsCore.Invalid) = error(400, e.code, INVALID[e.code] ?: "The module settings are not valid")
+    /** `port_internal` also carries the range, for the dashboard's text. */
+    private fun invalid(e: CustomAppsCore.Invalid) = error(400, e.code, INVALID[e.code] ?: "The module settings are not valid") {
+        if (e.code == "port_internal") put("first", ComposeCore.INTERNAL_RANGE.first).put("last", ComposeCore.INTERNAL_RANGE.last)
+    }
 
     private fun inspectError(e: Oci.InspectError): Response {
         val status = CustomAppsCore.inspectStatus(e.code)
@@ -215,6 +218,7 @@ class CustomModules(
             "name_bad" to "Enter a name of up to 40 characters",
             "port_bad" to "Enter a port between 1024 and 65535, or none",
             "port_low" to "Ports below 1024 are not supported; most apps can listen on another port through an environment variable",
+            "port_internal" to "Ports ${ComposeCore.INTERNAL_RANGE.first}–${ComposeCore.INTERNAL_RANGE.last} are reserved for the internal ports of compose modules, which the tailnet cannot reach; choose another port",
             "volume_bad" to "Data folders must be absolute paths like /data, each with its own name",
             "env_bad" to "Environment names use letters, digits and _, and values must be text",
             "command_bad" to "The start command is not valid; check its quotes",

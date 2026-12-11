@@ -802,6 +802,12 @@ test('custom image modules: inspect, add, edit, delete', async t => {
     const r = (await f.request('modules/custom', 'POST', {name: 'X', image: 'a/b:1', port})).data;
     assert.deepEqual([r.code, r.port, r.owner], ['port_taken', port, owner], String(port));
   }
+  // As CustomAppsCore.checkPickedPort: the internal compose range is refused, with the range for the page.
+  for (const port of [20000, 20999]) {
+    const r = await f.request('modules/custom', 'POST', {name: 'X', image: 'a/b:1', port});
+    assert.equal(r.status, 400, String(port));
+    assert.deepEqual([r.data.code, r.data.first, r.data.last], ['port_internal', 20000, 20999], String(port));
+  }
   assert.equal((await f.request('modules/custom', 'POST', {name: 'X', image: 'a/b:latest', port: 9000})).data.code, 'ref_floating');
   assert.equal((await f.request('modules')).data.apps.some(a => a.custom), false);
 

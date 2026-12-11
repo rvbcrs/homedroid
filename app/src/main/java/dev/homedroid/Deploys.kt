@@ -132,7 +132,7 @@ class Deploys(private val ctx: Context, private val paths: Paths) {
             }
             merged.put("env", kept)
         }
-        val next = validate(merged, d.id, d.name, imported = true)
+        val next = validate(merged, d.id, d.name, imported = true, saved = d)
         save(all().map { if (it.id == id) next else it })
         next
     }
@@ -146,28 +146,28 @@ class Deploys(private val ctx: Context, private val paths: Paths) {
         require(Regex("[a-z0-9-]{1,64}").matches(id)) { "invalid deployment" }
         val old = get(id)
         require(old == null || old.replica) { "this phone has its own deployment called $id" }
-        val d = validate(o, id, o.optString("name").trim().ifEmpty { id }, imported = true, replica = true)
+        val d = validate(o, id, o.optString("name").trim().ifEmpty { id }, imported = true, replica = true, saved = old)
         save(all().filterNot { it.id == id } + d)
         d
     }
 
-    private fun validate(o: JSONObject, id: String, name: String, imported: Boolean, replica: Boolean = false): Deploy {
+    /** [saved]: the deployment as stored now, whose ports may be kept (see [DeployPorts]). */
+    private fun validate(o: JSONObject, id: String, name: String, imported: Boolean, replica: Boolean = false, saved: Deploy? = null): Deploy {
         val source = o.optString("source", "git").ifEmpty { "git" }
         require(source in setOf("git", "upload")) { "source must be git or upload" }
         val repo = o.optString("repo").trim()
         if (source == "git") require(repo.startsWith("https://") || repo.startsWith("git@")) { "repo must be an https:// or git@ URL" }
         val port = o.optInt("port", 0)
-        require(port in 1024..65535) { "port must be between 1024 and 65535" }
         // sshd's port is the user's choice (see Config.sshPort), so the fixed 8022 above isn't the whole story.
         val taken = all().filter { it.id != id }.flatMap { listOfNotNull(it.port, it.balance?.port) }.toSet() + RESERVED_PORTS + Config(ctx).sshPort
-        require(port !in taken) { "port $port is already used" }
+        DeployPorts.checkPort(port, taken, saved?.port)
         val runtime = o.optString("runtime", "auto").ifEmpty { "auto" }
         require(runtime in Runtimes.CHOICES) { "unknown runtime $runtime" }
         val env = o.optJSONObject("env")?.let { e -> e.keys().asSequence().associateWith { e.getString(it) } }.orEmpty()
         require(env.keys.all { ENV_NAME.matches(it) }) { "environment variable names must be letters, digits and _" }
         // Balancing is done by the phone the deployment comes from.
         val balance = if (replica) null else Balance.parse(o.optJSONObject("balanced"))
-        if (balance != null) require(balance.port != port && balance.port !in taken) { "balancer port ${balance.port} is already used" }
+        if (balance != null) DeployPorts.checkBalancerPort(balance.port, port, taken, saved?.balance?.port)
         return Deploy(
             id = id,
             name = name,

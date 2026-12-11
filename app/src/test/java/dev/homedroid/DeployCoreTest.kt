@@ -279,4 +279,34 @@ class DeployCoreTest {
         } catch (_: IOException) {}
         assertFalse(File(tmp.root, "evil").exists())
     }
+
+    // --- ports -------------------------------------------------------------------------------
+
+    private fun refused(block: () -> Unit) = try { block(); null } catch (e: IllegalArgumentException) { e.message }
+
+    @Test fun deploymentPortRefusesTheInternalComposeRange() {
+        assertNull(refused { DeployPorts.checkPort(19999, taken = emptySet(), current = null) })
+        assertEquals("port 20000 is already used", refused { DeployPorts.checkPort(20000, taken = emptySet(), current = null) })
+        assertEquals("port 20999 is already used", refused { DeployPorts.checkPort(20999, taken = emptySet(), current = null) })
+        assertNull(refused { DeployPorts.checkPort(21000, taken = emptySet(), current = null) })
+        // Saving a deployment that keeps its port is not refused; moving into the range is.
+        assertNull(refused { DeployPorts.checkPort(20500, taken = emptySet(), current = 20500) })
+        assertEquals("port 20501 is already used", refused { DeployPorts.checkPort(20501, taken = emptySet(), current = 20500) })
+        // The rules it took over from Deploys.validate.
+        assertEquals("port must be between 1024 and 65535", refused { DeployPorts.checkPort(80, taken = emptySet(), current = null) })
+        assertEquals("port must be between 1024 and 65535", refused { DeployPorts.checkPort(70000, taken = emptySet(), current = null) })
+        assertEquals("port 8800 is already used", refused { DeployPorts.checkPort(8800, taken = setOf(8800), current = 8800) })
+    }
+
+    @Test fun balancerPortRefusesTheInternalComposeRange() {
+        assertNull(refused { DeployPorts.checkBalancerPort(19999, port = 3000, taken = emptySet(), current = null) })
+        assertEquals("balancer port 20000 is already used", refused { DeployPorts.checkBalancerPort(20000, port = 3000, taken = emptySet(), current = null) })
+        assertEquals("balancer port 20999 is already used", refused { DeployPorts.checkBalancerPort(20999, port = 3000, taken = emptySet(), current = null) })
+        assertNull(refused { DeployPorts.checkBalancerPort(21000, port = 3000, taken = emptySet(), current = null) })
+        assertNull(refused { DeployPorts.checkBalancerPort(20500, port = 3000, taken = emptySet(), current = 20500) })
+        assertEquals("balancer port 20500 is already used", refused { DeployPorts.checkBalancerPort(20500, port = 3000, taken = emptySet(), current = 9000) })
+        // The rules it took over from Deploys.validate.
+        assertEquals("balancer port 3000 is already used", refused { DeployPorts.checkBalancerPort(3000, port = 3000, taken = emptySet(), current = null) })
+        assertEquals("balancer port 9000 is already used", refused { DeployPorts.checkBalancerPort(9000, port = 3000, taken = setOf(9000), current = 9000) })
+    }
 }

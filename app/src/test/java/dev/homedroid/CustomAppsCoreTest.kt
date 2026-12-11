@@ -364,4 +364,18 @@ class CustomAppsCoreTest {
         assertEquals(CustomAppsCore.FILES_DIR, app.filesDir)
         assertTrue(app.services.single().binds.all { it.first.startsWith("@data/${app.filesDir}/") })
     }
+
+    @Test fun pickedPortRefusesTheInternalComposeRange() {
+        assertEquals("", code { CustomAppsCore.checkPickedPort(19999) })
+        assertEquals("port_internal", code { CustomAppsCore.checkPickedPort(20000) })
+        assertEquals("port_internal", code { CustomAppsCore.checkPickedPort(20999) })
+        assertEquals("", code { CustomAppsCore.checkPickedPort(21000) })
+        assertEquals("", code { CustomAppsCore.checkPickedPort(null) })
+        // An edit that keeps the module's port is not refused; one that moves into the range is.
+        assertEquals("", code { CustomAppsCore.checkPickedPort(20500, current = 20500) })
+        assertEquals("port_internal", code { CustomAppsCore.checkPickedPort(20500, current = 3001) })
+        assertEquals("port_internal", code { CustomAppsCore.checkPickedPort(20501, current = 20500) })
+        // Stored entries still load: the check is for a picked port only, not for custom-apps.json.
+        assertEquals(20500, CustomAppsCore.fromJson(def("port" to 20500)).port)
+    }
 }

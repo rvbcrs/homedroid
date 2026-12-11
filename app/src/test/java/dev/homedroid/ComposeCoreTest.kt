@@ -897,4 +897,17 @@ class ComposeCoreTest {
         assertTrue(seen.size > 40)
         assertEquals(emptySet<String>(), seen - ComposeCore.CODES)
     }
+
+    @Test fun internalPortsCannotBePickedOutsideCompose() {
+        val r = ComposeCore.INTERNAL_RANGE
+        assertFalse(ComposeCore.internalPortPicked(r.first - 1))
+        assertTrue(ComposeCore.internalPortPicked(r.first))
+        assertTrue(ComposeCore.internalPortPicked(r.last))
+        assertFalse(ComposeCore.internalPortPicked(r.last + 1))
+        assertEquals(19999 to 21000, r.first - 1 to r.last + 1)
+        // A port the saved settings already use is kept: existing settings are left alone.
+        assertFalse(ComposeCore.internalPortPicked(20500, current = 20500))
+        assertTrue(ComposeCore.internalPortPicked(20501, current = 20500))
+        assertTrue(ComposeCore.internalPortPicked(20500, current = 8080))
+    }
 }

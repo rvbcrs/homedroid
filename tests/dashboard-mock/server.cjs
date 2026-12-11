@@ -24,6 +24,8 @@ const fail = (code, message) => { throw Object.assign(new Error(message), {code}
 // CustomModules.OWN_PORTS (owner 'homedroid').
 const CUSTOM_BUILTIN_PORTS = [1053, 3306, 5010, 5095, 5432, 6379, 6380, 8443, 8853, 22000];
 const CUSTOM_HOMEDROID_PORTS = [2019, 2283, 5432, 6379, 8022, 8080, 8081, 8090, 8091, 8096, 8123, 8800, 8801, 8191, 8282, 8283, 8284, 1055];
+// ComposeCore.INTERNAL_RANGE: the real ports of internal compose ports, refused from the tailnet.
+const CUSTOM_INTERNAL_RANGE = [20000, 20999];
 const need = (value, message = 'Not found') => value || fail(404, message);
 const ok = {ok: true};
 function send(res, data, code = 200, headers = {}) {
@@ -222,6 +224,11 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800, s
       if (port !== null && !Number.isInteger(port)) refuse(400, 'port_bad', 'Enter a port between 1024 and 65535, or none');
       if (port !== null && port < 1024) refuse(400, port > 0 ? 'port_low' : 'port_bad', 'Ports below 1024 are not supported');
       if (port !== null && port > 65535) refuse(400, 'port_bad', 'Enter a port between 1024 and 65535, or none');
+      // As CustomAppsCore.checkPickedPort: a new port inside ComposeCore.INTERNAL_RANGE; an edit may keep its port.
+      const [first, last] = CUSTOM_INTERNAL_RANGE, kept = p.apps.find(a => a.def.custom && a.def.id === id)?.def.port;
+      if (port !== null && port >= first && port <= last && port !== kept) {
+        refuse(400, 'port_internal', `Ports ${first}–${last} are reserved for the internal ports of compose modules, which the tailnet cannot reach; choose another port`, {first, last});
+      }
       const command = body.command ?? (typeof body.commandLine === 'string' ? F.splitCommand(body.commandLine) : []);
       if (port !== null) {
         // As CustomAppsCore.takenPorts: built-in module, deployment and custom module names first, then

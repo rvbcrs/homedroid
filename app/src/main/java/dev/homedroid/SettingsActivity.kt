@@ -345,7 +345,7 @@ class SettingsActivity : MobileActivity() {
         val save: () -> Boolean = save@{
             port.error(null)
             val value = port.value.trim().toIntOrNull()
-            if (value == null || !Config.validPort(value)) { port.error(getString(R.string.settings_port_error)); return@save false }
+            if (value == null || !Config.validSshPort(value, cfg.sshPort)) { port.error(getString(R.string.settings_port_error)); return@save false }
             if (value != cfg.sshPort) {
                 if (!portFree(value) || Deploys(this, Paths(this)).usesPort(value)) { port.error(getString(R.string.settings_port_taken, value)); return@save false }
                 cfg.sshPort = value
