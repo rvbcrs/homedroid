@@ -288,6 +288,7 @@ own env (already the base). A bare `KEY` takes its value from `.env`, or is left
 | --- | --- |
 | Relative bind (`./library:/data`, also via a variable such as `${UPLOAD_LOCATION}`) | `@data/files/<normalized path>`: visible in Files |
 | Named volume (`model-cache:/cache`, top-level `volumes:`) | `@data/volumes/<name>`: not in Files |
+| Anonymous volume (`- /var/lib/x`, or long syntax without `source`) | `@data/volumes/_anon-<service>-<first 8 hex of SHA-256 of the normalized target>`: not in Files, info (`volume_anonymous`). Starts empty, as named volumes do here (no copy from the image) |
 | `/etc/localtime`, `/etc/timezone` | Skipped, info |
 | `/var/run/docker.sock` | The service is refused (needs Docker) |
 | `/proc`, `/sys`, `/dev/...` | Skipped, warning |
@@ -777,7 +778,12 @@ Short emulator checks before the code that depends on them:
        before `--kill-on-exit` can act, so the tracee is detached and keeps running outside
        proot. The leftovers could not be killed from `run-as`; only a force-stop of
        Homedroid removes them. Image modules that use `dumb-init` (Uptime Kuma 1.23) are
-       probably affected too; not checked.
+       probably affected too; not checked. `tini` probably behaves the same way.
+       **Open bug**, left to the owner: no product code was changed for it. Until it is fixed,
+       both guides name it under "What often does not run", and give the workaround: an
+       `entrypoint:` (compose) or a start command (image module) that runs the program
+       without `dumb-init` or `tini`. The guides no longer say that Uptime Kuma needs no start
+       command without this caveat.
    - **Uptime Kuma 1.x**, from the upstream 1.23.X `docker/docker-compose.yml`
      (`louislam/uptime-kuma:1`, Debian 10, util-linux 2.33.1). The shim was installed. The
      module started with the image's own entrypoint and no command override. It logged

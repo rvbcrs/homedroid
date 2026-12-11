@@ -52,8 +52,8 @@ env files of up to 16 KiB each.
   aliases. `extra_hosts` entries are added, and `host-gateway` means the phone itself.
 - `host:container` ports, `127.0.0.1:host:container`, ranges of up to 16 ports, and container
   ports below 1024. See [Ports](#ports).
-- Relative binds (`./library:/data`, also through a variable such as `${UPLOAD_LOCATION}`) and
-  named volumes. See [Where the data lives](#where-the-data-lives).
+- Relative binds (`./library:/data`, also through a variable such as `${UPLOAD_LOCATION}`),
+  named volumes and anonymous volumes. See [Where the data lives](#where-the-data-lives).
 - `environment` (map or list), `env_file`, `entrypoint`, `command` and `working_dir`, with
   compose's rules.
 - `depends_on`: services start in that order. Homedroid does not wait for a service to be
@@ -69,9 +69,9 @@ env files of up to 16 KiB each.
 - **Databases and caches.** The official PostgreSQL images (`postgres`, `pgvector/pgvector`,
   `postgis/postgis`, `ghcr.io/immich-app/postgres`, `tensorchord/pgvecto-rs`), MariaDB and MySQL
   get settings that let them run on Android. The report shows "adapted for Android" on these
-  services. The PostgreSQL settings were tested on a device; the MariaDB and MySQL settings are
-  not yet tested on a device. If the compose file sets its own `entrypoint` for such a service, Homedroid cannot
-  adapt it and warns you. Redis and Valkey are recognised too and marked the same way, but they
+  services. The PostgreSQL settings were tested on an Android emulator; the MariaDB and MySQL
+  settings are not yet tested. If the compose file sets its own `entrypoint` for such a service,
+  Homedroid cannot adapt it and warns you. Redis and Valkey are recognised too and marked the same way, but they
   run unchanged. Without a password, the report warns that other apps on the phone can reach the
   cache.
 - **PostgreSQL passwords on loopback.** A new PostgreSQL data folder requires a password for
@@ -79,10 +79,13 @@ env files of up to 16 KiB each.
   Homedroid keeps that setting so the project works as upstream wrote it. The report then
   warns: any app on the phone can connect to that database without a password.
 - **Privilege drops.** Some images drop root with a `setpriv` that fails in the sandbox, for
-  example Uptime Kuma 1.23. After each pull Homedroid tests the image's own `setpriv`. If the test
-  fails, Homedroid puts a small replacement in front of it that runs the program as the
-  current user. A `setpriv` that works stays in use. You do not need a start command for these
-  images.
+  example Uptime Kuma 1.23. When Homedroid installs or updates an image, it puts a small wrapper
+  in place of the image's own `setpriv`. Each time the program calls `setpriv`, the wrapper
+  first tests the image's own one. If the test passes, the image's `setpriv` runs as usual. If
+  it fails, the wrapper runs the program as the current user. These images start without an
+  `entrypoint:` or `command:` of your own. Uptime Kuma, however, also starts through
+  `dumb-init`, which keeps it running after a stop or restart. See
+  [What often does not run](#what-often-does-not-run) for that problem and its workaround.
 - **Ports.** Each service sees the ports from the compose file. Homedroid maps them to real
   ports on the phone. See [Ports](#ports).
 - **Absolute host paths.** A bind such as `/srv/media:/media` is kept inside the module's own
@@ -147,7 +150,7 @@ maps every port the project uses:
 | Port in the compose file | Real port on the phone | Reachable from |
 | --- | --- | --- |
 | Published, `host:container` | `host`, when the phone can use it. Otherwise a replacement from 21000–21999 | Your network |
-| Published, `127.0.0.1:host:container` | As above | This phone only |
+| Published, `127.0.0.1:host:container` | As above | This phone, and your tailnet when Tailscale is on |
 | Published, container port only (`"3000"`) | A free port from 21000–21999 | Your network |
 | Not published: exposed by the image or listed under `expose:` | A free port from 20000–20999 | This phone only (loopback) |
 
@@ -164,7 +167,8 @@ maps every port the project uses:
   listed under `expose:`, nor declared by its image, it binds that port as it is and may clash
   with another module. Add the port under `expose:` on that service.
 - Published ports, including replacements, are reachable over Tailscale like every other
-  module.
+  module. This includes ports published on `127.0.0.1`: Tailscale forwards tailnet connections
+  to the phone's loopback on every port outside 20000–20999.
 - Homedroid's Tailscale refuses tailnet connections to the internal ports 20000–20999 before it
   forwards anything to the phone's loopback: TCP gets a reset, and UDP is dropped. This is
   verified by Go tests; it is not yet checked on a real tailnet.
@@ -183,6 +187,14 @@ The module's data folder is the compose project folder:
   is installed. You can upload a project's config file there before you install or after.
 - A named volume such as `model-cache:/cache` is stored beside it, in `volumes/model-cache`. It
   survives updates and restarts, but **Files** does not show it.
+- An anonymous volume, a container path without a source such as `- /var/lib/app` (or a long
+  entry with `type: volume` and no `source:`), gets a volume of its own:
+  `volumes/_anon-<service>-<hash>`. The hash comes from the container path, so the same compose
+  file always uses the same folder. It survives updates and restarts like a named volume, and
+  the report notes each one. **Files** does not show it.
+- A named or anonymous volume starts empty. Unlike Docker, Homedroid does not copy what the
+  image has at that path into it, so those files are hidden. For example, `- /app/node_modules`
+  does not keep the image's own `node_modules` visible.
 - The module's secret and the generated hosts file are not shown in **Files** either.
 
 Data that a service writes outside a bind or a volume is lost when its image is updated.
@@ -206,6 +218,10 @@ Select **Edit** on the card. The Compose tab opens with the stored files. Change
 - An image that you did not change keeps its pin and needs no network. Changing an environment
   value, a port or a bind downloads nothing. **Save** restarts only the services whose settings
   changed; other modules keep running.
+- Homedroid keeps each image under the name of the first service, in start order, that uses it.
+  If you rename that service, or change `depends_on` so that another service using the image
+  starts first, the image moves to a new folder. **Save** then downloads that image again,
+  which needs the network.
 - A new or changed image reference is pinned when you check. The button then says **Save and
   update**, and only the changed images are downloaded.
 - Pasting a newer upstream compose file and saving it is how you move to a new upstream
@@ -225,6 +241,14 @@ Select **Edit** on the card. The Compose tab opens with the stored files. Change
 - **Images that need Docker itself**, real root, extra capabilities or devices.
 - **Images that start with `/init`**, such as those built on s6-overlay. The report warns you. A
   `command:` or `entrypoint:` that runs the app directly sometimes works.
+- **Images that start through `dumb-init` or `tini`**, such as Uptime Kuma. This is a known
+  bug. After a stop or restart of the module, the main process of such an image can keep
+  running outside Homedroid's control. It uses memory (about 170 MB for Uptime Kuma) until you
+  force-stop Homedroid in Android's settings, and each restart can leave one more. dumb-init
+  showed this in a test; tini probably does the same. To avoid it, set `entrypoint:` on that
+  service to the program itself, so that dumb-init or tini does not run. That is the part of
+  the image's entrypoint after `dumb-init --` or `tini --`. As `entrypoint:` also replaces the
+  image's command, add the image's command under `command:`.
 - **Images without `/usr/bin/env`** (scratch and distroless images). The install stops and names
   the service.
 - **Heavy projects.** Each service is a real process on the phone. Machine learning images
