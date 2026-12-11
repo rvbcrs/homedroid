@@ -1,0 +1,65 @@
+Makes --kill-on-exit hold when PRoot itself is killed. PRoot runs kill_all_tracees() only
+when the first tracee exits; a SIGKILL to PRoot (the Supervisor's stop after its grace period)
+skips that, and the kernel then detaches every tracee and lets it run on. A tracee outside
+PRoot's process group, such as the child dumb-init starts in its own session (Uptime Kuma),
+missed the group SIGKILL too and lived on untraced with PPID 1 until the app was force-stopped.
+With --kill-on-exit, PRoot now also sets PTRACE_O_EXITKILL (Linux 3.8), so the kernel SIGKILLs
+every tracee when PRoot dies; auto-attached children inherit the option.
+
+--- a/src/compat.h
++++ b/src/compat.h
+@@ -135,6 +135,9 @@
+ #    ifndef PTRACE_O_TRACESECCOMP
+ #        define PTRACE_O_TRACESECCOMP	0x00000080
+ #    endif
++#    ifndef PTRACE_O_EXITKILL
++#        define PTRACE_O_EXITKILL	0x00100000
++#    endif
+ #    ifndef PTRACE_EVENT_FORK
+ #        define PTRACE_EVENT_FORK	1
+ #    endif
+--- a/src/tracee/event.c
++++ b/src/tracee/event.c
+@@ -445,6 +445,28 @@
+ }
+ 
+ /**
++ * Set @options on @tracee, plus PTRACE_O_EXITKILL when it was started
++ * with --kill-on-exit.  The kernel then SIGKILLs every tracee when
++ * PRoot itself dies, even by a signal that leaves no chance to run
++ * kill_all_tracees(), so no tracee outlives PRoot detached.  This
++ * includes tracees in another session or process group, such as the
++ * child dumb-init starts with setsid(2).  Auto-attached children
++ * inherit the option.  A kernel older than 3.8 refuses the unknown
++ * bit: retry without it.
++ */
++static long set_ptrace_options(const Tracee *tracee, unsigned long options)
++{
++	long status;
++
++	if (tracee->killall_on_exit) {
++		status = ptrace(PTRACE_SETOPTIONS, tracee->pid, NULL, options | PTRACE_O_EXITKILL);
++		if (status >= 0)
++			return status;
++	}
++	return ptrace(PTRACE_SETOPTIONS, tracee->pid, NULL, options);
++}
++
++/**
+  * Handle the current event (@tracee_status) of the given @tracee.
+  * This function returns the "computed" signal that should be used to
+  * restart the given @tracee.
+@@ -531,11 +553,11 @@
+ 			deliver_sigtrap = true;
+ 
+ 			/* Try to enable seccomp mode 2...  */
+-			status = ptrace(PTRACE_SETOPTIONS, tracee->pid, NULL,
++			status = set_ptrace_options(tracee,
+ 					default_ptrace_options | PTRACE_O_TRACESECCOMP);
+ 			if (status < 0) {
+ 				/* ... otherwise use default options only.  */
+-				status = ptrace(PTRACE_SETOPTIONS, tracee->pid, NULL,
++				status = set_ptrace_options(tracee,
+ 						default_ptrace_options);
+ 				if (status < 0) {
+ 					note(tracee, ERROR, SYSTEM, "ptrace(PTRACE_SETOPTIONS)");
