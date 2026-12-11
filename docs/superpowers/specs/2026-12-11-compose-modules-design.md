@@ -558,10 +558,12 @@ Short emulator checks before the code that depends on them:
      image is Debian 10 with util-linux 2.33.1. After its `usr/bin/setpriv` was replaced by
      the shim (Task 8 Step 3, as written) and the module restarted, it logged
      `Listening on 3001` and answered HTTP 302 to `/dashboard`.
-   - Only that old `setpriv` fails. Version 2.33.1 fails on every call except `--dump`, even
-     `setpriv id -u`. The newer ones switch the user (`id -u` gives 999) with
+   - Of the four `setpriv` versions tested, only 2.33.1 fails. It fails on every call except
+     `--dump`, even `setpriv id -u`. The other three switch the user (`id -u` gives 999) with
      `--reuid=<user> --regid=<user> --clear-groups`: 2.39.3 in `mariadb:11.4.8` (Ubuntu
      24.04), 2.41 in `postgres:17.6` and 2.41.5 in `valkey/valkey:8.1.13` (both Debian 13).
+     Not tested: versions 2.34 to 2.38, and capability options such as `--inh-caps` or
+     `--bounding-set` on the newer versions.
    - These work too: `gosu` 1.19 (`postgres:17.6` and `postgres:17.6-alpine`) and 1.17
      (`mariadb:11.4.8`), plus `runuser -u` and `su -s`. `postgres:17.6-alpine` now ships
      `gosu`, not `su-exec`. `su-exec`, `s6-setuidgid` (s6) and `chpst -u` (runit) all work as
@@ -572,8 +574,11 @@ Short emulator checks before the code that depends on them:
      With the shim first in `PATH`, the uid stays 0 and the entrypoint loops: 80 shim calls
      in 5 s, ended by `timeout` (rc 124). With the image's own `setpriv` it starts. So the
      shim must replace `setpriv` only where it fails. One option is to probe it after the
-     pull inside proot: `setpriv --reuid 0 --regid 0 --clear-groups id -u` failed with 2.33.1
-     and printed 0 with 2.41. No other tool needs a shim.
+     pull inside proot with `setpriv --reuid 0 --regid 0 --clear-groups id -u`. That exact
+     probe ran on two versions only: it failed on 2.33.1 and printed 0 on 2.41. It is not
+     validated on other versions, or for entrypoints that pass capability options. None of
+     the other tools tested (`gosu`, `su-exec`, `s6-setuidgid`, `chpst`, `runuser`, `su`)
+     needed a shim.
    - **`tini` fails as a Homedroid daemon.** `valkey/valkey:8.1.13` has the entrypoint
      `tini -- docker-entrypoint.sh`. As a custom module, it loops on
      `[FATAL tini (N)] tcsetpgrp failed: Permission denied`. tini calls `tcsetpgrp` on stdin
@@ -618,12 +623,18 @@ Short emulator checks before the code that depends on them:
        - With `POSTGRES_HOST_AUTH_METHOD=trust` and no password, the second start tightens
          to md5 and the clients fail with `fe_sendauth: no password supplied`. In Docker,
          those clients match `host all all all trust` over the network.
-     - The script below fixes both. Checked:
+     - The script below closes the first gap. For the second, it keeps loopback trust when
+       the compose file sets `trust`, which is a policy choice (below). Checked:
        - Password, first start and restart: `scram-sha-256` on loopback, no-password login
          refused. Same result with `postgres:17.6-alpine`.
        - `trust`: no-password login works at both starts.
        - Tightening of an older folder: same code as the candidate, which logged
          `Homedroid: pg_hba.conf now requires a password on loopback`.
+     - Policy (owner decision, pending): provisional ruling — when the compose file sets
+       POSTGRES_HOST_AUTH_METHOD=trust, the wrap keeps loopback trust (upstream files work
+       as-is), and the module report adds a warning that any app on the phone can then
+       connect without a password. If the owner vetoes, the wrap keeps md5/scram and only
+       the warning text changes.
      - Without the mmap argument, initdb picks `sysv`, which works with `sysvipc`. `posix`
        fails at start (`could not open shared memory segment "/PostgreSQL.…": No such file or
        directory`, Android has no `/dev/shm`). Keep `dynamic_shared_memory_type=mmap`: it
@@ -680,9 +691,10 @@ Short emulator checks before the code that depends on them:
    ```sh
    # initdb's default pg_hba.conf trusts every connection over 127.0.0.1 and ::1, and loopback is
    # not a trust boundary. A compose file that asks for trust (POSTGRES_HOST_AUTH_METHOD=trust) keeps
-   # it: its clients connect without a password. Otherwise a new data folder gets scram-sha-256 on
-   # loopback from initdb, and one created before that is tightened in place where a loopback line
-   # still says trust. md5 there accepts a password stored either way.
+   # it, so any app on the phone can connect without a password; the module report warns about this
+   # (pending owner decision, see the policy line above). Otherwise a new data folder gets
+   # scram-sha-256 on loopback from initdb, and one created before that is tightened in place where
+   # a loopback line still says trust. md5 there accepts a password stored either way.
    d="${PGDATA:-/var/lib/postgresql/data}"
    h="$d/pg_hba.conf"
    if [ "${POSTGRES_HOST_AUTH_METHOD:-}" != trust ]; then
