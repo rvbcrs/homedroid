@@ -856,6 +856,7 @@ Short emulator checks before the code that depends on them:
      - the Files page listing a compose module (only the folders on disk were checked);
      - an update after a followed tag moved;
      - the `tini` path, which needs Immich's Valkey;
+     - the MariaDB and MySQL adaptation at runtime (no MariaDB project was installed);
      - the armeabi-v7a and x86_64 builds;
      - a physical phone.
 

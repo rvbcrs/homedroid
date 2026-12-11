@@ -567,7 +567,7 @@ See the [custom image guide](docs/guides/custom-images.md).
 
 For an app that ships a `docker-compose.yml`, use the **Compose** tab of the same dialog. Paste
 the compose file and its `.env`, check it and install: its services become one module. Homedroid
-pins each image tag to a digest, adapts PostgreSQL and MariaDB images for Android and maps
+pins each image tag to a digest, adapts PostgreSQL images for Android and maps
 ports, so a project's database can use 5432 while another module uses 5432 too. A published port
 the phone cannot use gets a replacement port; unpublished ports stay on the phone's loopback.
 The report names every line Homedroid ignores or refuses, such as `build:` or the Docker socket.

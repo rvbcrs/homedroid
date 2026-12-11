@@ -69,7 +69,8 @@ env files of up to 16 KiB each.
 - **Databases and caches.** The official PostgreSQL images (`postgres`, `pgvector/pgvector`,
   `postgis/postgis`, `ghcr.io/immich-app/postgres`, `tensorchord/pgvecto-rs`), MariaDB and MySQL
   get settings that let them run on Android. The report shows "adapted for Android" on these
-  services. If the compose file sets its own `entrypoint` for such a service, Homedroid cannot
+  services. The PostgreSQL settings were tested on a device; the MariaDB and MySQL settings are
+  not yet tested on a device. If the compose file sets its own `entrypoint` for such a service, Homedroid cannot
   adapt it and warns you. Redis and Valkey are recognised too and marked the same way, but they
   run unchanged. Without a password, the report warns that other apps on the phone can reach the
   cache.
@@ -130,11 +131,13 @@ Replace it with `{{secret}}`:
 DB_PASSWORD={{secret}}
 ```
 
-Homedroid generates one random password per module and puts it wherever `{{secret}}` appears
-when the services start. The database and the app then use the same password, and nobody has
-to type it. It uses only letters and digits. Set it before the first install. A database keeps
-the password it was created with, so changing `DB_PASSWORD` later locks the app out of its own
-database.
+Homedroid generates one random password per module. When the services start, it puts that
+password wherever `{{secret}}` appears in `environment` and `env_file` values, including values
+that come from the `.env`. `{{secret}}` is not replaced in `command:`, `entrypoint:`, ports or
+any other key: there it stays as the literal text. The database and the app then use the same
+password, and nobody has to type it. It uses only letters and digits. Set it before the first
+install. A database keeps the password it was created with, so changing `DB_PASSWORD` later
+locks the app out of its own database.
 
 ## Ports
 
@@ -162,10 +165,11 @@ maps every port the project uses:
   with another module. Add the port under `expose:` on that service.
 - Published ports, including replacements, are reachable over Tailscale like every other
   module.
-
-> **Pending:** Refusing tailnet connections to internal ports needs the updated tailscaled
-> (pending). Until then, Homedroid's Tailscale forwards tailnet connections to the phone's
-> loopback, so devices on your tailnet can reach the internal ports 20000–20999.
+- Homedroid's Tailscale refuses tailnet connections to the internal ports 20000–20999 before it
+  forwards anything to the phone's loopback: TCP gets a reset, and UDP is dropped. This is
+  verified by Go tests; it is not yet checked on a real tailnet.
+- The range 20000–20999 is reserved for compose internals. You cannot choose a port in it for a
+  module, a deployment or SSH.
 
 Loopback is shared with the other apps on the phone. Keep the passwords of databases and caches
 set, as described above.
