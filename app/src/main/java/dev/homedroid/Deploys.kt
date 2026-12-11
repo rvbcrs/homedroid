@@ -111,7 +111,8 @@ class Deploys(private val ctx: Context, private val paths: Paths) {
         val id = name.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
         require(id.isNotEmpty()) { "give the deployment a name" }
         require(get(id) == null) { "a deployment called $id already exists" }
-        val d = validate(o, id, name, imported)
+        // An imported deployment is a move from another phone: its ports were picked there.
+        val d = validate(o, id, name, imported, fromPeer = imported)
         save(all() + d)
         d
     }
@@ -146,13 +147,19 @@ class Deploys(private val ctx: Context, private val paths: Paths) {
         require(Regex("[a-z0-9-]{1,64}").matches(id)) { "invalid deployment" }
         val old = get(id)
         require(old == null || old.replica) { "this phone has its own deployment called $id" }
-        val d = validate(o, id, o.optString("name").trim().ifEmpty { id }, imported = true, replica = true, saved = old)
+        val d = validate(o, id, o.optString("name").trim().ifEmpty { id }, imported = true, replica = true, fromPeer = true)
         save(all().filterNot { it.id == id } + d)
         d
     }
 
-    /** [saved]: the deployment as stored now, whose ports may be kept (see [DeployPorts]). */
-    private fun validate(o: JSONObject, id: String, name: String, imported: Boolean, replica: Boolean = false, saved: Deploy? = null): Deploy {
+    /**
+     * [saved]: the deployment as stored now, whose ports may be kept. [fromPeer]: [o] comes from
+     * another phone (a replica or a move), so its ports are kept too (see [DeployPorts]).
+     */
+    private fun validate(
+        o: JSONObject, id: String, name: String, imported: Boolean, replica: Boolean = false,
+        saved: Deploy? = null, fromPeer: Boolean = false,
+    ): Deploy {
         val source = o.optString("source", "git").ifEmpty { "git" }
         require(source in setOf("git", "upload")) { "source must be git or upload" }
         val repo = o.optString("repo").trim()
@@ -160,14 +167,14 @@ class Deploys(private val ctx: Context, private val paths: Paths) {
         val port = o.optInt("port", 0)
         // sshd's port is the user's choice (see Config.sshPort), so the fixed 8022 above isn't the whole story.
         val taken = all().filter { it.id != id }.flatMap { listOfNotNull(it.port, it.balance?.port) }.toSet() + RESERVED_PORTS + Config(ctx).sshPort
-        DeployPorts.checkPort(port, taken, saved?.port)
+        DeployPorts.checkPort(port, taken, saved?.port, fromPeer)
         val runtime = o.optString("runtime", "auto").ifEmpty { "auto" }
         require(runtime in Runtimes.CHOICES) { "unknown runtime $runtime" }
         val env = o.optJSONObject("env")?.let { e -> e.keys().asSequence().associateWith { e.getString(it) } }.orEmpty()
         require(env.keys.all { ENV_NAME.matches(it) }) { "environment variable names must be letters, digits and _" }
         // Balancing is done by the phone the deployment comes from.
         val balance = if (replica) null else Balance.parse(o.optJSONObject("balanced"))
-        if (balance != null) DeployPorts.checkBalancerPort(balance.port, port, taken, saved?.balance?.port)
+        if (balance != null) DeployPorts.checkBalancerPort(balance.port, port, taken, saved?.balance?.port, fromPeer)
         return Deploy(
             id = id,
             name = name,

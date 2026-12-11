@@ -309,4 +309,19 @@ class DeployCoreTest {
         assertEquals("balancer port 3000 is already used", refused { DeployPorts.checkBalancerPort(3000, port = 3000, taken = emptySet(), current = null) })
         assertEquals("balancer port 9000 is already used", refused { DeployPorts.checkBalancerPort(9000, port = 3000, taken = setOf(9000), current = 9000) })
     }
+
+    @Test fun aDeploymentFromAnotherPhoneKeepsItsPortsInTheInternalRange() {
+        // A replica, or a move (an imported create), on a phone with no copy yet: nobody picks its ports here.
+        assertNull(refused { DeployPorts.checkPort(20500, taken = emptySet(), current = null, fromPeer = true) })
+        assertNull(refused { DeployPorts.checkPort(20000, taken = emptySet(), current = null, fromPeer = true) })
+        assertNull(refused { DeployPorts.checkBalancerPort(20600, port = 20500, taken = emptySet(), current = null, fromPeer = true) })
+        // A fresh create on this phone is still refused.
+        assertEquals("port 20500 is already used", refused { DeployPorts.checkPort(20500, taken = emptySet(), current = null) })
+        assertEquals("balancer port 20600 is already used", refused { DeployPorts.checkBalancerPort(20600, port = 3000, taken = emptySet(), current = null) })
+        // The other rules still apply to a deployment from another phone.
+        assertEquals("port must be between 1024 and 65535", refused { DeployPorts.checkPort(80, taken = emptySet(), current = null, fromPeer = true) })
+        assertEquals("port 8800 is already used", refused { DeployPorts.checkPort(8800, taken = setOf(8800), current = null, fromPeer = true) })
+        assertEquals("balancer port 20500 is already used", refused { DeployPorts.checkBalancerPort(20500, port = 20500, taken = emptySet(), current = null, fromPeer = true) })
+        assertEquals("balancer port 9000 is already used", refused { DeployPorts.checkBalancerPort(9000, port = 20500, taken = setOf(9000), current = null, fromPeer = true) })
+    }
 }

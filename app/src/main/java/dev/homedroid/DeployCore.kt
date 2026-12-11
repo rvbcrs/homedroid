@@ -257,16 +257,18 @@ object DeployPorts {
     /**
      * Refuses a deployment [port] outside 1024–65535, in [taken] (the other deployments' ports,
      * Homedroid's own and SSH's), or picked inside [ComposeCore.INTERNAL_RANGE]. [current] is the
-     * saved deployment's port: keeping it is not refused for the range.
+     * saved deployment's port: keeping it is not refused for the range. [fromPeer]: the deployment
+     * comes from another phone (a replica or a move), an existing config whose ports nobody picks
+     * here, so the range does not apply to it.
      */
-    fun checkPort(port: Int, taken: Set<Int>, current: Int?) {
+    fun checkPort(port: Int, taken: Set<Int>, current: Int?, fromPeer: Boolean = false) {
         require(port in 1024..65535) { "port must be between 1024 and 65535" }
-        require(port !in taken && !ComposeCore.internalPortPicked(port, current)) { "port $port is already used" }
+        require(port !in taken && (fromPeer || !ComposeCore.internalPortPicked(port, current))) { "port $port is already used" }
     }
 
     /** As [checkPort] for the balancer's [balancerPort]; [port] is the deployment's own. [Balance.parse] checks its bounds. */
-    fun checkBalancerPort(balancerPort: Int, port: Int, taken: Set<Int>, current: Int?) {
-        require(balancerPort != port && balancerPort !in taken && !ComposeCore.internalPortPicked(balancerPort, current)) {
+    fun checkBalancerPort(balancerPort: Int, port: Int, taken: Set<Int>, current: Int?, fromPeer: Boolean = false) {
+        require(balancerPort != port && balancerPort !in taken && (fromPeer || !ComposeCore.internalPortPicked(balancerPort, current))) {
             "balancer port $balancerPort is already used"
         }
     }
