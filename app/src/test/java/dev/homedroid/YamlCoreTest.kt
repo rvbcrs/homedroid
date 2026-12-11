@@ -288,6 +288,28 @@ class YamlCoreTest {
         assertRefused("yaml_too_big", 1, "\u00e9".repeat(YamlCore.MAX_BYTES / 2 + 1))
     }
 
+    @Test fun stackedAnchorsAreRefusedNotRecursed() {
+        // Anchor-only lines would recurse once per line; a stacked anchor is refused on the second one.
+        val block = "&a\n".repeat(20000) + "x\n"
+        assertTrue(block.length < YamlCore.MAX_BYTES)
+        assertRefused("yaml_syntax", 2, block)
+        assertRefused("yaml_syntax", 1, "a: [" + "&a ".repeat(20000) + "x]\n")
+        assertRefused("yaml_syntax", 1, "a: &x &y z\n")
+        // A single anchor-only line followed by an anchored item is still fine.
+        val ok = map(YamlCore.parse("a: &x\n  - &y v\n"))
+        assertEquals("v", sc(list(ok.at("a")).items[0]).value)
+    }
+
+    @Test fun multiLineQuotedScalarsAsBlockValues() {
+        val item = list(map(YamlCore.parse("a:\n  - \"line1\n    line2\"\n  - 'c\n    d'\n")).at("a"))
+        assertEquals(listOf("line1 line2", "c d"), item.items.map { sc(it).value })
+        assertEquals("line1 line2", sc(map(YamlCore.parse("a:\n  \"line1\n  line2\"\n")).at("a")).value)
+        assertEquals("a b", sc(list(YamlCore.parse("- 'a\n  b'\n")).items[0]).value)
+        assertEquals("x y", sc(YamlCore.parse("\"x\n y\"\n")).value)
+        // A multi-line quoted scalar is never a key.
+        assertRefused("yaml_syntax", 2, "\"a\n b\": c\n")
+    }
+
     @Test fun errorMessageNamesCodeAndLine() {
         assertEquals("yaml_tab at line 2", err("a:\n\tb: 1\n").message)
     }

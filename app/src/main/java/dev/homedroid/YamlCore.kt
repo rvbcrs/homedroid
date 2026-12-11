@@ -78,14 +78,16 @@ private class YamlParser(private val src: String) {
 
     // ---- block structure ----
 
-    private fun parseInline(line: Int, col: Int, parentIndent: Int, ctx: Int): YNode {
+    // [anchorAbove]: the value on an earlier line was an anchor-only line; a second anchor on the
+    // same node is refused, which also stops anchor-only lines from recursing without a depth.
+    private fun parseInline(line: Int, col: Int, parentIndent: Int, ctx: Int, anchorAbove: Boolean = false): YNode {
         val t = lines[line]
         var c = skipWs(t, col)
         var anchor: String? = null
         while (c < t.length) {
             if (t[c] == '&') {
                 val name = readName(t, c + 1)
-                if (anchor != null || name.isEmpty()) throw err("yaml_syntax", line + 1)
+                if (anchor != null || anchorAbove || name.isEmpty()) throw err("yaml_syntax", line + 1)
                 anchor = name
                 c = skipWs(t, c + 1 + name.length)
             } else if (t[c] == '!') {
@@ -96,7 +98,7 @@ private class YamlParser(private val src: String) {
     }
 
     private fun inlineBody(line: Int, t: String, c: Int, parentIndent: Int, ctx: Int, anchored: Boolean): YNode {
-        if (c >= t.length || isCommentAt(t, c)) return nested(line, parentIndent, ctx)
+        if (c >= t.length || isCommentAt(t, c)) return nested(line, parentIndent, ctx, anchored)
         when (t[c]) {
             '*' -> {
                 val name = readName(t, c + 1)
@@ -136,12 +138,12 @@ private class YamlParser(private val src: String) {
     }
 
     /** A value that starts on a later line (or is null when nothing nested follows). */
-    private fun nested(line: Int, parentIndent: Int, ctx: Int): YNode {
+    private fun nested(line: Int, parentIndent: Int, ctx: Int, anchored: Boolean): YNode {
         ln = line + 1
         val nx = nextContent(line + 1)
         if (nx != -1) {
             val ind = indentOf(lines[nx])
-            if (ind > parentIndent) return parseInline(nx, ind, parentIndent, BLOCK)
+            if (ind > parentIndent) return parseInline(nx, ind, parentIndent, BLOCK, anchored)
             if (ctx == MAPVAL && ind == parentIndent && isDash(lines[nx], ind)) return parseSeq(nx, ind)
         }
         return scalar("", true, line + 1)
@@ -211,7 +213,7 @@ private class YamlParser(private val src: String) {
         if (first == '"' || first == '\'') {
             pos = lineStarts[line] + col
             val name = quotedText()
-            if (lineOf(pos) != line) throw err("yaml_syntax", line + 1)
+            if (lineOf(pos) != line) return null // a multi-line quoted scalar is never a key
             val off = pos - lineStarts[line]
             val c = skipWs(t, off)
             if (c < t.length && t[c] == ':' && (c + 1 >= t.length || t[c + 1] == ' ' || t[c + 1] == '\t')) {
@@ -480,6 +482,8 @@ private class YamlParser(private val src: String) {
                 val name = readName(src, pos + 1)
                 if (name.isEmpty()) throw err("yaml_syntax", line)
                 pos += 1 + name.length
+                skipFlowWs()
+                if (pos < src.length && src[pos] == '&') throw err("yaml_syntax", lineOf(pos) + 1)
                 withAnchor(name) { flowValue(ctxLine) }
             }
             '!' -> throw err("yaml_tag", lineOf(pos) + 1)
