@@ -1,0 +1,524 @@
+# Compose modules: add a docker-compose project from the dashboard
+
+Status: draft for the owner's review, 2026-12-11. Follows the custom image modules feature
+(`2026-12-10-custom-image-modules-design.md`), which is built and merged.
+
+## Intent
+
+Custom image modules let a user add one container image as a module. Real self-hosted apps
+rarely ship as one image: Immich, Gitea, Paperless and most others publish a
+`docker-compose.yml` with the app, a database, a cache and sometimes workers, plus a `.env`
+file with names, folders, ports and passwords.
+
+The owner's words: what compose is meant for, "multiple images, but also the configuration of
+names, folders, ports and so on". This feature lets any Homedroid user paste a project's
+compose file (and its `.env`) into the dashboard and get one working module from it.
+
+The owner chose that **upstream compose files should work as they are, as far as possible**.
+Homedroid does the adapting: it pins floating tags, adjusts well-known database images for
+Android, maps ports and service names, and, for each line it cannot honour, says which line and
+why. The user should not have to rewrite a project's compose file to Homedroid's taste.
+
+Homedroid stays an Android app for everyone, without root (owner, 2026-12-11). Docker itself is
+not available on unrooted Android, so this feature translates compose into what Homedroid
+already runs: processes in unpacked images under proot.
+
+## Goals
+
+- Paste `compose.yaml` and, optionally, `.env` (and any other `env_file` the compose names) in
+  the dashboard, check it, review a per-service report, install. No APK change.
+- A typical upstream file needs no edits: service-name hostnames, `${VAR:-default}` from `.env`,
+  YAML anchors and merge keys, `host:container` ports, relative and named volumes all work.
+- Two compose modules, or a compose module and a built-in module, can each have a database on
+  its usual port (5432, 3306, 6379) without clashing.
+- Every compose key Homedroid does not honour appears in the report, tied to its line, as
+  ignored (with what that means) or refused (with why). Nothing is dropped silently.
+- A compose module behaves like any other module: one card, supervisor, logs, update status,
+  domains, Files, phone app list.
+- The compose file stays the source of truth: editing the text (or pasting a newer upstream
+  version) and saving is how the module changes and updates.
+- Floating tags (`latest`, `release`, no tag) are accepted: pinned to a digest when checked, with
+  an explicit check for newer.
+- Images whose entrypoint drops privileges in a way proot cannot fake (Uptime Kuma's `setpriv`)
+  start anyway. This also fixes single custom image modules.
+- All new dashboard copy localized from the first change (English, PT-BR, Arabic).
+
+## Non-goals (first version)
+
+- `build:` (building images). A service with only `build:` is refused.
+- Anything that needs Docker itself: the Docker socket, `docker` CLI inside a container.
+- `include:`, `extends:`, several compose files merged (`docker-compose.override.yml`),
+  `profiles` activation (services with a profile are skipped, as compose does by default).
+- One-shot setup services (a service another one waits for with
+  `condition: service_completed_successfully`). The supervisor restarts every process that
+  exits.
+- Healthchecks, restart policies, resource limits, replicas: ignored (reported).
+- Devices, GPUs, capabilities, privileged mode, sysctls: ignored with a warning, never granted.
+- Private registries (login). Anonymous pulls only, as today.
+- NFS/CIFS volumes, `driver_opts` mounts.
+- Moving data folders to another storage volume, moving the module to another phone, MCP
+  exposure, a form in the Android app. Same as custom image modules.
+- Changing built-in catalog entries.
+
+## Anti-goals
+
+- A broken or hand-edited compose definition must never stop other modules from loading.
+- Never start a service the report marked refused, and never hide an ignored key.
+- Nothing in a compose file can reach a host path outside the module's own data folder.
+- Never report "Up to date" for an image that was not compared with its pinned digest
+  (`AGENTS.md`).
+- No per-app or per-project branches. Database adaptations are data keyed by image family, not
+  code keyed by app.
+- No YAML or other third-party library (`AGENTS.md`).
+
+## Constraints
+
+Found in the code as it is today:
+
+- Custom modules live in `custom-apps.json`, are validated by `CustomAppsCore`, merged into
+  `Apps.catalog` by `CustomCatalog` (cached per file mtime/length/generation), and already
+  translate into multi-service `AppDef`s through `Apps.parse`. Entries a Homedroid version
+  cannot parse are kept unchanged on save (`CustomAppsCore.save`), so an older version keeps a
+  compose entry intact.
+- A service runs as `proot -0 --link2symlink ... -r <rootfs> -w <workdir> ... /usr/bin/env -i
+  K=V argv` (`Alpine.command`). proot's `-0` fakes root: `setuid`-style privilege drops such as
+  `gosu` work (the Immich and Romm Postgres/MariaDB images use them), but `setpriv` with
+  capability options fails (`setpriv: activate capabilities: Permission denied`, seen with
+  Uptime Kuma on the test phone on 2026-12-11).
+- argv is `(svc.run ?: image.entrypoint + image.cmd) + svc.args` and the workdir is the image's
+  (`Services.kt`). There is no way yet to replace only the image's `Cmd` (compose `command`)
+  or to set the workdir.
+- Every process shares the phone's network: one loopback, one port space, no port mapping. An
+  app listens on the port it chooses. Ports below 1024 cannot be bound by an app.
+- The bundled proot (Termux fork 5.1.107.95, built by `native/build-proot.sh` with Homedroid's
+  patches in `native/patches/`, in CI by `.github/workflows/build.yml`) has a `port_switch`
+  extension (`-p`): on `bind` it shifts ports below 1024 by +2000; on `connect`/`sendto` to
+  loopback it does the same. The threshold and offset are fixed, it prints to stdout on every
+  bind, and it traps `sendto` and `recvfrom`, which on arm64 are what `send()` and `recv()` use:
+  every socket read and write of a traced process would stop in the tracer.
+- Image rootfs `/etc/hosts` is written by `Alpine.prepareRootfs` only when missing or empty
+  (`127.0.0.1 localhost`).
+- Service binds accept `@data/...`, `@storage`, `@helpers` and, for the built-in catalog only,
+  any host path. Custom definitions only ever produce `@data/...`.
+- The `oci` update driver is offline: it compares `.homedroid-image-meta.json`'s ref with the
+  ref in the definition, per image key. Online checks exist for `apk` and `pypi`
+  (`AppUpdates.maybeCheckAsync`, triggered explicitly or when due, never inside polled
+  endpoints).
+- `Oci.inspect` reads manifest and config within a 20 s deadline, on a request thread.
+  `Oci.pull` resolves an index to this phone's architecture.
+- Custom modules currently refuse ports below 1024 and every port in
+  `CustomAppsCore.BUILTIN_INTERNAL_PORTS` (5432, 6379, 3306, ...), whether or not the built-in
+  module that uses it is installed.
+- Linux hands out outgoing (ephemeral) ports from 32768–60999; a listening port in that range
+  can collide with an outgoing connection.
+- `Spec` must stay deterministic; anything generated (ports, passwords) is generated once and
+  stored. `GET /api/modules` and `/api/overview` must not do network I/O.
+
+## Approaches considered
+
+All three share the translation rules below; they differ in what is stored and edited.
+
+**1. The compose file stays the source of truth (chosen).** The phone stores the compose text
+and env files per module and translates them into a multi-service `AppDef` whenever the
+catalog is loaded (cached like today). Editing means editing the text; pasting a newer upstream
+version and saving is the update. The parser and translator are pure Kotlin with JVM tests.
+
+**2. Import once into an extended custom definition.** The compose file is translated at import
+into a richer `CustomApp` (several images, services, ports), edited afterwards through the
+form. Simpler storage, but a form for four services with their own env, volumes and commands is
+unwieldy, and a newer upstream compose file cannot simply be pasted again.
+
+**3. Translate in the browser.** The page parses the YAML and sends the existing JSON API a
+definition. Not testable on the JVM, unavailable to the phone app and cluster, and the phone
+has to validate everything again anyway. Dropped.
+
+The owner picked **1** on 2026-12-11.
+
+## Design
+
+### What the user sees
+
+The **Add image** dialog on the Modules page gets two tabs: **Image** (today's flow, unchanged)
+and **Compose**.
+
+```
+[ Image ] [ Compose ]
+
+compose.yaml   ┌──────────────────────────────────────────────┐
+               │ name: immich                                 │
+               │ services:                                    │
+               │   immich-server:                             │
+               │     image: ghcr.io/immich-app/immich-server… │
+               └──────────────────────────────────────────────┘
+.env           ┌──────────────────────────────────────────────┐   (optional)
+               │ UPLOAD_LOCATION=./library                    │
+               └──────────────────────────────────────────────┘
+stack.env      [ appears when the compose names another env_file ]
+                                                      [ Check ]
+```
+
+**Check** sends the texts to the phone, which parses, interpolates, inspects and pins every
+image, and returns a report:
+
+```
+Name [ immich ]        Download ≈ 1.9 GB        Open button on [ 2283 · immich-server ▾ ]
+
+✓ immich-server            immich-server:release → pinned sha256:4f2a…        ≈ 520 MB
+⚠ immich-machine-learning  ≈ 1.2 GB; heavy for a phone                       line 18
+✓ redis                    valkey, adapted for Android
+✓ database                 postgres, adapted for Android
+  ⓘ line 9   /etc/localtime binding skipped (the image's own time zone data is used)
+  ⓘ line 52  shm_size ignored
+✗ line 40   build: is not supported. Remove this service or give it an image.
+
+⚠ Services are reachable from your network on their published ports.
+  The images are not reviewed by Homedroid and can read other modules' data.
+                                              [ Cancel ]  [ Add and install ]
+```
+
+- Lines are levels: refused (✗) blocks **Add and install**; warning (⚠) and info (ⓘ) do not.
+- The report shows each published port and the real port it gets, and which services were
+  adapted.
+- The name defaults to the compose `name:`, else the first service's name.
+- The **Open button** selector lists the published ports; none selected means the card has no
+  Open button and the module cannot be a domain target (as a custom module without a port).
+
+On the Modules page a compose module is one card with the **Custom** badge, its service count
+and, under the name, "compose · N services". **Edit** reopens the Compose tab with the stored
+texts and runs Check again before saving; **Delete** works as for custom image modules.
+
+### Stored definition
+
+Compose modules are entries in the existing `custom-apps.json`, told apart by
+`"kind": "compose"` (an entry without `kind` is an image module, as today). Older Homedroid
+versions fail to parse a compose entry and therefore keep it unchanged on save.
+
+| Field | Meaning |
+| --- | --- |
+| `id`, `name` | As for image modules: `custom-[a-z0-9]{1,32}`, never changes |
+| `kind` | `"compose"` |
+| `compose` | The compose text as the user saved it |
+| `files` | Env files by name: `.env` and any other `env_file` the compose references |
+| `pins` | Per image reference as written after interpolation: the pinned `repo@sha256:…`, and whether it follows a floating tag |
+| `imagePorts` | Per pinned reference: the ports the image config exposes, read at check time |
+| `ports` | The real port assigned to each internal port (see Ports), stored so they never change |
+| `uiPort` | The published port the Open button and domains use, or absent |
+| `size` | Total compressed download, from the manifests |
+
+Everything the translation needs is in the entry: loading the catalog never touches the
+network. Validation on load is the same as on save; an entry that fails is skipped, logged and
+kept (existing behaviour).
+
+Limits (exact numbers are the builder's within these): compose text up to 64 KiB, at most 8 env
+files of up to 16 KiB, at most 8 services per module. Shared module limit stays
+`CustomAppsCore.MAX_APPS`.
+
+### YAML subset
+
+A small parser in a new pure Kotlin file (no Android imports, JVM-tested), producing maps,
+lists and string scalars with the line number of every node:
+
+- Block mappings and sequences; flow `[a, b]` and `{a: b}`; plain, single- and double-quoted
+  scalars with YAML escapes; `|` and `>` block scalars with chomping indicators; comments;
+  a leading `---`.
+- Anchors, aliases and merge keys (`<<: *defaults`, `<<: [*a, *b]`).
+- All scalars stay strings; the compose layer converts where it needs numbers or booleans. This
+  sidesteps YAML 1.1 surprises such as `22:22` read as a number; compose uses YAML 1.2 rules.
+- Refused with a line number: tags (`!!str`), several documents, complex keys, duplicate keys,
+  tabs used for indentation.
+- Bounded: nesting depth, total nodes after alias expansion (guards against "billion laughs"),
+  input size.
+
+### Interpolation
+
+As compose does it, from the `.env` file only (the phone has no shell environment):
+`$VAR`, `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:?message}`, `${VAR?message}`,
+`${VAR:+alt}`, `${VAR+alt}`, nested defaults (`${A:-${B}}`), and `$$` for a literal `$`.
+A required variable that is missing is a refusal on its line with the compose author's message.
+Values in env files follow compose's `.env` rules (quotes, `#` comments, `export` prefix).
+Interpolation applies to values, not keys.
+
+A value that contains `{{secret}}` after interpolation gets the module's generated password at
+start, as built-in and image modules already do. The guide suggests `DB_PASSWORD={{secret}}` in
+`.env` instead of a sample password.
+
+### From compose to `AppDef`
+
+One compose module is one `AppDef` with one `ServiceDef` per compose service (minus skipped
+ones), translated by a pure function next to `CustomAppsCore.toAppDefJson`.
+
+**Images.** `images` holds one key per distinct pinned reference, so services that share an
+image share one unpacked copy (as Romm's api, worker and web do). `update` is `oci`, which then
+compares every image key with its pin.
+
+- A tag is pinned at check time to the digest it points to (the index digest for multi-arch
+  images, so `Oci.pull` still picks this phone's architecture).
+- `name:tag@sha256:…` uses the digest; the tag is shown as a label.
+- `platform:` naming another CPU than the phone's is a refusal.
+
+**Service names.** Supervisor names are `<id>-<service>`, with the service name lower-cased and
+limited to `[a-z0-9-]`; two services that end up with the same name are a refusal.
+
+**Command, entrypoint, working directory.** With compose semantics:
+
+- `entrypoint` set: argv = entrypoint + (`command` or nothing). Maps to `run`.
+- Only `command` set: argv = the image's entrypoint + `command`. Needs a new optional
+  `ServiceDef` field that replaces only the image's `Cmd`, resolved at start from the unpacked
+  image like today, so an image update that changes the entrypoint is followed.
+- String forms are split like a shell, without running one (`CustomAppsCore.splitCommand`).
+- `working_dir` needs a new optional `ServiceDef` field that overrides the image's workdir.
+
+**Environment.** `environment` (map or list), then `env_file` files in order, then the image's
+own env (already the base). A bare `KEY` takes its value from `.env`, or is left out when
+`.env` has none. An `env_file` the user has not supplied is a refusal, unless marked
+`required: false`.
+
+**Volumes.** The module's data folder is the compose project folder.
+
+| Compose | Becomes |
+| --- | --- |
+| Relative bind (`./library:/data`, also via a variable such as `${UPLOAD_LOCATION}`) | `@data/files/<normalized path>`: visible in Files |
+| Named volume (`model-cache:/cache`, top-level `volumes:`) | `@data/volumes/<name>`: not in Files |
+| `/etc/localtime`, `/etc/timezone` | Skipped, info |
+| `/var/run/docker.sock` | The service is refused (needs Docker) |
+| `/proc`, `/sys`, `/dev/...` | Skipped, warning |
+| Any other absolute host path (`/srv/media`) | Re-rooted under `@data/files/` (`files/srv/media`), warning |
+| `tmpfs` | Skipped (a plain folder in the image), info |
+| `:ro` | Bound read-write (proot has no read-only binds), info |
+
+Paths are normalized; `..` cannot leave the module folder. Long-syntax `type: bind|volume`
+entries map the same way. A bind source that does not exist is created as a folder, as Docker
+does. Top-level `secrets:` and `configs:` with `file:` become binds of that file (relative, so
+under `files/`) at `/run/secrets/<name>` or the config's target; other sources are refused.
+
+**Service hostnames.** Every service name, `container_name`, `hostname`, `links` alias and
+`networks.*.aliases` entry resolves to `127.0.0.1` (and `::1`) inside every service of the
+module, through a generated hosts file bound over `/etc/hosts`. `extra_hosts` entries are added;
+`host-gateway` becomes `127.0.0.1`. The file lives in the module's data folder at a fixed path,
+so the `Spec` stays the same when its content changes.
+
+**Start order.** Services are ordered by `depends_on` (a cycle is a refusal). Conditions are
+not waited for: a service that starts before its database is ready exits and is restarted by
+the supervisor's backoff, as Immich's server does today.
+
+**Networks.** `networks`, `network_mode: bridge|host|service:*|container:*` are accepted (all
+mean the shared network Homedroid has). `network_mode: none` is a warning.
+
+**Everything else** is ignored with an info or warning line: `restart`, `healthcheck`, `user`
+(proot runs everything as fake root), `labels`, `logging`, `deploy`, resource limits,
+`shm_size`, `ulimits`, `init`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`,
+`privileged`, `cap_add`/`cap_drop`, `devices`, `security_opt`, `sysctls`, `dns*`,
+`pull_policy` (except `build`, refused), `x-*` keys. Unknown keys get an info line, so a newer
+compose spec does not break old Homedroid versions.
+
+### Ports
+
+The core problem: compose relies on each container having its own network. `8080:80` means
+"the app listens on 80, users reach it on 8080", and every Postgres listens on 5432. Homedroid
+has one shared port space.
+
+**Proot port map (new).** A new proot extension, built from the existing `port_switch` as a
+patch in `native/patches/`, takes a per-process map of guest port → real port, each optionally
+loopback-only:
+
+- On `bind`, a mapped guest port is replaced by its real port. For a loopback-only entry the
+  address is replaced too (`0.0.0.0` → `127.0.0.1`, `::` → `::1`).
+- On `connect` to a loopback address (`127.0.0.0/8`, `::1`, `::ffff:127.*`), a mapped guest port
+  is replaced by its real port.
+- Only `bind` and `connect` are trapped, so the cost is one tracer stop per listening socket and
+  per outgoing connection, not per read or write. Unconnected UDP `sendto` to a mapped loopback
+  port is not translated (documented limitation).
+- No output on stdout. Children inherit the map (the whole process tree is traced).
+
+Every service of a compose module gets the same map, so `database:5432` from the app reaches
+that module's own Postgres, while another module's processes, with their own map or none,
+reach theirs.
+
+**What gets mapped:**
+
+| Port | Real port | Bound on |
+| --- | --- | --- |
+| Published `host:container` | `host` as written | All addresses, or `127.0.0.1` when the compose says `127.0.0.1:host:container` |
+| Published container port only (`"3000"`) | Assigned by Homedroid | All addresses |
+| Internal: exposed by the image or listed in `expose:`, not published | Assigned by Homedroid | Loopback only |
+
+- Assigned ports come from a fixed range below 32768, are chosen at the first save, avoid every
+  taken port, and are stored in `ports`. They never change while the guest port stays.
+- Internal ports bound loopback-only bring compose's "not published means not reachable from
+  outside" closer: a database without `ports:` is not exposed to the LAN. Loopback is shared
+  with other apps on the phone, so the database adaptations keep their passwords.
+- Published host ports below 1024 are refused on their line (Android does not allow them),
+  suggesting e.g. `8080:80`. A container port below 1024 is fine: the map rewrites it before the
+  kernel sees it.
+- Port ranges (`8000-8003:8000-8003`) are supported up to 16 ports. A container port published
+  twice with different protocols on different host ports is refused.
+- Two services of one module exposing the same guest port are refused (one map per module).
+- A port a process binds without declaring it is not mapped; it binds as today and may clash.
+  The guide says to add it under `expose:`.
+
+**Conflicts.** At save, every real port (published and assigned) is checked against: built-in
+UI ports, built-in internal ports, deployments, other custom and compose modules (their real
+ports), Homedroid's own ports, and a bind probe unless the module itself runs. A taken
+published port is refused on its line, naming the owner (existing `port_taken` pattern).
+Because internal ports are remapped, Postgres on 5432 inside a compose module no longer
+conflicts with the built-in Immich's 5432.
+
+**Fallback.** If the port map cannot be made to work (see "To verify first"), published ports
+must be equal on both sides (`2283:2283`), internal ports are not remapped, and a port another
+module uses is refused on its line. The rest of the design is unaffected.
+
+### Known database images
+
+Matched by image repository (after registry normalization), from a data asset; the adaptation
+is applied when the service does not override its entrypoint, otherwise it becomes a warning:
+
+- **PostgreSQL family** (`postgres`, `pgvector/pgvector`, `postgis/postgis`,
+  `ghcr.io/immich-app/postgres`, `tensorchord/pgvecto-rs`): `sysvipc`,
+  `-c dynamic_shared_memory_type=mmap` appended, and the loopback `pg_hba.conf` tightening from
+  the Immich recipe.
+- **MariaDB / MySQL** (`mariadb`, `mysql`): `--innodb-use-native-aio=0`,
+  `--skip-name-resolve`, and the Romm recipe's entrypoint fix for Android's `localhost`
+  hostname.
+- **Redis / Valkey** (`redis`, `valkey/valkey`): the ARM64 copy-on-write check from the Immich
+  recipe.
+
+The report shows "adapted for Android" on these services. Other images run as they are.
+
+### Privilege drops
+
+Images whose entrypoint calls `setpriv` with capability options fail under proot. After every
+pull of a custom or compose image, Homedroid replaces `setpriv` in the image with a small shim
+that runs the target command as the current (fake root) user. Other tools are shimmed only if
+the emulator check shows they fail (`gosu` already works). The shim is part of the unpacked
+image, so no `Spec` changes. Uptime Kuma then starts with its own entrypoint, without a command
+override.
+
+### Images without `/usr/bin/env` and init systems
+
+As for image modules: an image without `/usr/bin/env` fails its install with a clear message
+naming the service; an `/init` entrypoint (s6-overlay, LinuxServer images) is a warning on its
+service.
+
+### Floating tags and updates
+
+- Status: `oci` compares each image's installed digest with its pin, offline. "Up to date" means
+  the pinned digest is installed.
+- Check for newer: for pins that follow a floating tag, the existing explicit/due background
+  check also resolves the tag again (manifest only). If it now points elsewhere, the module
+  shows `outdated`; **Update** re-pins to the new digest and pulls. Updating counts as approval,
+  as for other modules. This follows `AGENTS.md`'s driver rules: implemented as reusable driver
+  logic in `AppUpdatesCore`/`AppUpdates` with JVM tests, never per app.
+- Editing: saving changed texts runs Check again. If any pin changed, saving starts the update
+  job (only changed images are pulled; `installApp` already skips matching ones); otherwise
+  `ServerService.reconcile` restarts only services whose `Spec` changed. Removing a service
+  removes its image folder when no other service uses it; its data stays until Clear data or
+  Delete.
+
+### API
+
+Under `/api/modules/custom`, next to the existing calls, with the same authentication:
+
+| Call | Does |
+| --- | --- |
+| `POST /api/modules/custom/compose/check` | Parse, interpolate, inspect and pin; returns the report. Network I/O; not polled |
+| `POST /api/modules/custom` with `kind: "compose"` | Check again, save, start the install job |
+| `GET /api/modules/custom/<id>` | The stored texts for the edit form |
+| `POST /api/modules/custom/<id>` | Check again, save, then update or reconcile |
+
+Check inspects several images, so its overall deadline is longer than one inspect's but bounded
+(the builder picks it under the 120 s cluster proxy limit) and images are inspected with the
+existing per-request timeouts. Report lines carry `service`, `line`, `level` and a `code` the
+dashboard translates, with English text as fallback.
+
+### Files
+
+The module's `files` folder is its Files root, as for image modules. Relative binds land there,
+so a project's `./config/app.yml` can be put in place from Files before or after install. Named
+volumes, `.secret` and the hosts file are outside it.
+
+### Trust and safety
+
+- The dialog's trust sentence covers every image in the file.
+- Parser input is bounded (size, depth, node count after aliases); every derived path is
+  normalized and only `@data/...` binds are produced.
+- The Docker socket is refused; capabilities, devices and privileged mode are never granted
+  (proot cannot grant them anyway).
+- Check contacts the registries named in the file, exactly as inspect and pull do today, and
+  sends nothing about the device or user.
+- Env files may hold passwords; stored in app-private storage like image module env, returned
+  only to an authenticated dashboard session.
+
+### Tests
+
+Following `AGENTS.md`:
+
+- YAML subset: every construct above, line numbers, refusals, limits, alias bomb.
+- Interpolation: every form, nesting, `$$`, missing required variables.
+- Translation: services and order, image dedupe and pins, command/entrypoint/workdir rules,
+  env precedence, every volume row of the table, hosts aliases, port map entries and assigned
+  ports, refusal and ignore codes with lines, database adaptations.
+- Storage: compose entries round-trip; an entry an older parser cannot read is kept.
+- Update status with pins and followed tags.
+- Golden test: a copy of Immich's published `docker-compose.yml` and `example.env` in test
+  fixtures translates without refusals.
+- Dashboard mock and render tests for the Compose tab, report levels, edit, error codes,
+  catalogue parity (en, pt-BR, ar).
+
+Runtime behaviour (the proot port map, shims, database adaptations, real projects) can only be
+confirmed on an emulator or phone and is reported separately.
+
+### Docs
+
+Guide under `docs/guides/` (what works as-is, what is adapted, what is refused, `{{secret}}`,
+`expose:` for undeclared ports), README and site copy (English and PT-BR), `docs/i18n.md`
+coverage.
+
+## To verify first
+
+Short emulator checks before the code that depends on them:
+
+1. **Port map.** The patched proot builds for all ABIs in CI; under Homedroid's seccomp mode
+   and with `PROOT_NO_SECCOMP`, a server binding 80 and 5432 is reachable on the mapped real
+   ports, a client in the same map reaches it by guest port, a process outside the map does
+   not, and loopback-only entries are not reachable from the LAN.
+2. **Privilege drops.** Which of `setpriv`, `su-exec`, `gosu`, `s6-setuidgid`, `chpst` fail under
+   proot `-0`; the `setpriv` shim lets Uptime Kuma start with its own entrypoint.
+3. **Databases.** Official `postgres`, `mariadb` and `valkey` images start with the adaptations,
+   on their default guest ports behind the map.
+4. **Acceptance.** Immich's upstream compose file and example `.env` install and work; then
+   Gitea with Postgres, and Vaultwarden.
+
+## Order of work
+
+1. The four checks above (the port map patch is the riskiest part).
+2. YAML subset, interpolation, translation and the report: pure code and tests.
+3. Storage, check and save API, catalog merge, new `ServiceDef` fields, hosts file, port map
+   wiring, shims, database adaptations.
+4. Dashboard Compose tab, report, edit, i18n, mock.
+5. Following floating tags.
+6. Docs and the acceptance run.
+
+## Left to the builder
+
+- The parser's internal structure and file layout beyond "pure Kotlin, JVM-tested".
+- The proot option syntax for the map and how `Alpine.command` passes it.
+- The assigned port range (below 32768) and exact limits.
+- How the hosts file and the shim are put in place, within the rules above.
+- The data asset format for database adaptations.
+- Report wording and dialog markup, within the dashboard's components.
+- The overall Check deadline.
+
+## Decisions made by the author, for the owner to check
+
+1. Ports are solved with a new proot port map, with "equal ports only" as fallback.
+2. Internal (unpublished) ports are bound to loopback only.
+3. Absolute host paths are re-rooted under the module's `files` folder with a warning, not
+   refused; the Docker socket is refused.
+4. Capabilities, devices and privileged mode are warnings, not refusals.
+5. One-shot setup services, `build:`, `extends:` and `include:` are refused in the first
+   version.
+6. Services sharing an image share one unpacked copy.
+7. Floating tags are pinned at Check and followed through the background update check.
+8. The `setpriv` shim also applies to single custom image modules.
+9. Compose modules are stored in `custom-apps.json` beside image modules.
+10. At most 8 services per module.
