@@ -2,6 +2,7 @@ package dev.homedroid
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 
 // Compose project model: a compose file and its env files become typed services in start order,
 // plus the report lines the dashboard shows (refuse blocks the install, warn and info do not).
@@ -45,7 +46,7 @@ object ComposeCore {
         "env_file_missing", "no_services", "too_many_services", "build_only", "docker_socket",
         "platform_mismatch", "one_shot", "extends", "include", "depends_cycle", "depends_unknown",
         "name_bad", "name_clash", "image_bad", "command_bad", "port_bad", "port_range_big", "port_twice",
-        "volume_bad", "volume_undeclared", "volumes_from", "secret_source",
+        "volume_bad", "volume_undeclared", "volume_anonymous", "volumes_from", "secret_source",
         "build_ignored", "privileged", "cap_add", "devices", "sysctls", "security_opt", "network_none",
         "host_path_rerooted", "system_path_skipped", "replicas",
         "ignored_key", "localtime_skipped", "tmpfs_skipped", "readonly_ignored", "profile_skipped", "var_unset",
@@ -63,7 +64,10 @@ object ComposeCore {
     /** A published port: [guest] is the container port, [wanted] the host port as written (null: any). */
     data class Port(val guest: Int, val wanted: Int?, val loopback: Boolean, val published: Boolean, val line: Int)
 
-    /** [host] is `@data/files[/<path>]` or `@data/volumes/<name>`; [guest] a normalized absolute path. */
+    /**
+     * [host] is `@data/files[/<path>]` or `@data/volumes/<name>` (an anonymous volume's name starts
+     * with `_anon-`); [guest] a normalized absolute path.
+     */
     data class Bind(val host: String, val guest: String)
 
     /** [line] is the service's own line, [imageLine] its `image:` line (the service's line without one). */
@@ -122,6 +126,18 @@ object ComposeCore {
     private val SYSTEM_DIRS = listOf("/proc", "/sys", "/dev")
 
     private fun normalizeName(name: String) = name.lowercase().replace(NOT_NAME_CHARS, "-").trim('-')
+
+    /**
+     * The folder under `volumes/` of an anonymous volume at [guest] (a normalized path) of
+     * [service] (a normalized name): `_anon-<service>-<the first 8 hex digits of the SHA-256 of
+     * guest>`. The same compose text always gives the same folder. It is one path segment of
+     * `[a-z0-9_-]`, and its leading `_` is a character [VOLUME_NAME] refuses first, so it never
+     * meets a volume the compose file declares.
+     */
+    private fun anonymousVolume(service: String, guest: String): String {
+        val hash = MessageDigest.getInstance("SHA-256").digest(guest.toByteArray(Charsets.UTF_8))
+        return "_anon-$service-" + hash.take(4).joinToString("") { "%02x".format(it) }
+    }
     private fun scalar(v: YNode?): String? = (v as? YScalar)?.takeIf { !it.isNull }?.value
     private fun isNull(v: YNode?) = v == null || (v is YScalar && v.isNull)
     private fun truthy(v: YNode?) = scalar(v)?.lowercase()?.let { it in TRUE } == true
@@ -498,7 +514,7 @@ object ComposeCore {
             val parts = spec.split(':')
             if (parts.size > 3) bad("volume_bad")
             if (parts.size == 1) {
-                guest(parts[0])   // anonymous volume: the image's own folder stays in place
+                anonymous(parts[0], false, line, service, binds)
                 return
             }
             val source = parts[0]
@@ -516,7 +532,7 @@ object ComposeCore {
                 "tmpfs" -> info("tmpfs_skipped", m.line, service)
                 "bind" -> mount(source ?: bad("volume_bad"), true, target, readOnly, m.line, service, binds)
                 "volume", null ->
-                    if (source == null) guest(target)
+                    if (source == null) anonymous(target, readOnly, m.line, service, binds)
                     else mount(source, type == null && source[0] in "./~", target, readOnly, m.line, service, binds)
                 else -> bad("volume_bad")
             }
@@ -548,6 +564,18 @@ object ComposeCore {
                 "@data/volumes/$source"
             }
             binds += Bind(host, guest)
+            if (readOnly) info("readonly_ignored", line, service)
+        }
+
+        /**
+         * An anonymous volume (a target without a source). Left alone, its data would stay in the
+         * image folder, which an update or another image replaces; so it gets a data volume of its
+         * own, [anonymousVolume], with a note.
+         */
+        private fun anonymous(target: String, readOnly: Boolean, line: Int, service: String, binds: MutableList<Bind>) {
+            val guest = guest(target)
+            binds += Bind("@data/volumes/" + anonymousVolume(service, guest), guest)
+            info("volume_anonymous", line, service, mapOf("path" to guest))
             if (readOnly) info("readonly_ignored", line, service)
         }
 

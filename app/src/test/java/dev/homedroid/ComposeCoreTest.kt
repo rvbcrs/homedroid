@@ -264,9 +264,57 @@ class ComposeCoreTest {
             assertLine(p, LEVEL_REFUSE, "volume_bad", 11, "web")
             assertTrue(p.svc().binds.isEmpty())
         }
-        // An anonymous volume keeps the image's own folder: no bind, no line.
-        vol("/app/node_modules").also { all += it }.let { assertTrue(it.lines.isEmpty()); assertTrue(it.svc().binds.isEmpty()) }
+        // An anonymous volume gets a data volume of its own, with a note (anonymousVolumes).
+        vol("/app/node_modules").also { all += it }.let {
+            assertTrue(it.lines.toString(), it.ok)
+            assertEquals("@data/volumes/_anon-web-" + sha256("/app/node_modules").take(8), it.svc().binds.single().host)
+            assertLine(it, LEVEL_INFO, "volume_anonymous", 5, "web", mapOf("path" to "/app/node_modules"))
+        }
         all.forEach(::assertInsideData)
+    }
+
+    private fun sha256(s: String) =
+        java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
+
+    @Test fun anonymousVolumes() {
+        // Short and long form: a volume of its own under @data/volumes, so an image update keeps its data.
+        val short = web("volumes:\n  - /app/node_modules\n  - /var/lib/x/")
+        val long = web("volumes:\n  - type: volume\n    target: /app/node_modules\n  - target: /var/lib/x\n    read_only: true")
+        for (p in listOf(short, long)) {
+            assertTrue(p.lines.toString(), p.ok)
+            val binds = p.svc().binds
+            assertEquals(listOf("/app/node_modules", "/var/lib/x"), binds.map { it.guest })
+            assertEquals(listOf("@data/volumes/_anon-web-" + sha256("/app/node_modules").take(8),
+                "@data/volumes/_anon-web-" + sha256("/var/lib/x").take(8)), binds.map { it.host })
+            assertEquals("two targets get two folders", 2, binds.map { it.host }.toSet().size)
+            assertInsideData(p)
+        }
+        assertLine(short, LEVEL_INFO, "volume_anonymous", 5, "web", mapOf("path" to "/app/node_modules"))
+        assertLine(short, LEVEL_INFO, "volume_anonymous", 6, "web", mapOf("path" to "/var/lib/x"))
+        assertLine(long, LEVEL_INFO, "volume_anonymous", 5, "web", mapOf("path" to "/app/node_modules"))
+        assertLine(long, LEVEL_INFO, "volume_anonymous", 7, "web", mapOf("path" to "/var/lib/x"))
+        assertLine(long, LEVEL_INFO, "readonly_ignored", 7, "web")
+        // Stable: the same compose text gives the same folder, and so does the same target written another way.
+        assertEquals(short.svc().binds, web("volumes:\n  - /app/node_modules\n  - /var/lib/x/").svc().binds)
+        assertEquals(short.svc().binds, web("volumes:\n  - /app/./node_modules/\n  - //var/lib/x").svc().binds)
+        // The folder carries the normalized service name: one target in two services is two folders.
+        val two = project("services:\n  a:\n    image: x:1\n    volumes: ['/data']\n  B_2:\n    image: x:1\n    volumes: ['/data']\n")
+        val hash = sha256("/data").take(8)
+        assertEquals("@data/volumes/_anon-a-$hash", two.svc("a").binds.single().host)
+        assertEquals("@data/volumes/_anon-b-2-$hash", two.svc("b-2").binds.single().host)
+        assertInsideData(two)
+        // One path segment of safe characters that a compose file cannot declare as a volume name,
+        // so it never meets a named volume.
+        for (p in listOf(short, two)) for (s in p.services) for (b in s.binds) {
+            val name = b.host.removePrefix("@data/volumes/")
+            assertTrue(name, Regex("_anon-[a-z0-9-]+-[0-9a-f]{8}").matches(name))
+        }
+        val declared = "_anon-web-" + sha256("/x").take(8)
+        assertLine(web("volumes:\n  - $declared:/x", top = "volumes:\n  $declared:\n"), LEVEL_REFUSE, "volume_bad", 5, "web")
+        // Targets that are not absolute container paths are still refused.
+        for (target in listOf("rel", "/", "/a:b")) {
+            assertLine(web("volumes:\n  - type: volume\n    target: \"$target\""), LEVEL_REFUSE, "volume_bad", 5, "web")
+        }
     }
 
     @Test fun secretsAndConfigs() {

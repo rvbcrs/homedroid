@@ -205,6 +205,24 @@ class ComposeAppsCoreTest {
         assertEquals(CustomAppsCore.MAX_APPS, ComposeAppsCore.load(f).size)
     }
 
+    @Test fun aSaveNeverDropsAnEntryOfTheOtherKindWithTheSameId() {
+        val f = File(tmp.root, CustomAppsCore.FILE)
+        // New modules get an id no entry of either kind has; a hand edit or an older build can still repeat one.
+        ComposeAppsCore.save(f, listOf(app(id = "custom-kuma")))
+        val composeText = entryText(f, "custom-kuma")
+        CustomAppsCore.save(f, listOf(image()))
+        assertTrue(f.readText().contains(composeText))
+        assertEquals(listOf(app(id = "custom-kuma")), ComposeAppsCore.load(f))
+        assertEquals(listOf("custom-kuma"), CustomAppsCore.load(f).map { it.id })
+        // And the other way round.
+        val imageText = entries(f).single { it.optString("id") == "custom-kuma" && !it.has("kind") }.toString()
+        ComposeAppsCore.save(f, listOf(app(id = "custom-kuma", name = "Photos")))
+        assertTrue(f.readText().contains(imageText))
+        assertEquals(listOf("Uptime Kuma"), CustomAppsCore.load(f).map { it.name })
+        assertEquals(listOf("Photos"), ComposeAppsCore.load(f).map { it.name })
+        assertEquals(2, entries(f).size)
+    }
+
     @Test fun aComposeSaveMovesAFileThatIsNotAnArrayAside() {
         val f = File(tmp.root, CustomAppsCore.FILE).apply { writeText("{not json") }
         ComposeAppsCore.save(f, listOf(app()))
@@ -372,6 +390,19 @@ class ComposeAppsCoreTest {
         assertEquals(listOf(vwRef), evil.resolved)
         assertEquals(listOf(vwPin), evil.inspected)
         assertEquals(mapOf(vwRef to Pin(vwPin, true)), e.pins)
+    }
+
+    @Test fun aRequestPinNeverReplacesADigestWrittenInTheFile() {
+        val written = "vaultwarden/server@sha256:" + hex('d')
+        val compose = vaultwarden.replace(vwRef, written)
+        val other = "vaultwarden/server@sha256:" + hex('b')
+        val registry = Registry(mapOf(written to written), mapOf(written to info(listOf(80)), other to info(listOf(80), mb = 90)))
+        // Same repository, another digest: the request is ignored, the file's digest is pinned.
+        val r = check(compose, registry, requested = mapOf(written to Pin(other, true)))
+        assertTrue(r.lines.toString(), r.ok)
+        assertEquals(mapOf(written to Pin(written, false)), r.pins)
+        assertEquals(listOf(written), registry.inspected)
+        assertEquals("≈ 100 MB", r.size)
     }
 
     @Test fun inspectErrorsAreLinesOnTheImageLine() {

@@ -5,11 +5,14 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 
 class CustomAppsCoreTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -153,6 +156,28 @@ class CustomAppsCoreTest {
         CustomAppsCore.save(f, emptyList())
         assertEquals("{}", broken.readText())
         assertEquals("[]", f.readText())
+    }
+    @Test fun aFileThatCannotBeReadIsNeitherMovedAsideNorRewritten() {
+        val f = File(tmp.root, CustomAppsCore.FILE)
+        val broken = File(tmp.root, CustomAppsCore.FILE + CustomAppsCore.BROKEN_SUFFIX)
+        CustomAppsCore.save(f, listOf(CustomAppsCore.fromJson(def())))
+        val text = f.readText()
+        assertTrue(f.setReadable(false))
+        try {
+            Assume.assumeFalse("the file is still readable (running as root?)", f.canRead())
+            // A read error is not a parse error: the save fails and leaves the file alone.
+            assertThrows(IOException::class.java) { CustomAppsCore.save(f, emptyList()) }
+            assertThrows(IOException::class.java) { CustomAppsCore.preservedIds(f) }
+            assertFalse(broken.exists())
+            // Loading still skips the file without throwing, as before.
+            val logged = ArrayList<String>()
+            assertEquals(0, CustomAppsCore.load(f, logged::add).size)
+            assertTrue(logged.toString(), logged.single().contains("unreadable"))
+        } finally {
+            f.setReadable(true)
+        }
+        assertEquals(text, f.readText())
+        assertEquals(listOf("custom-kuma"), CustomAppsCore.load(f).map { it.id })
     }
 
     @Test fun refRefusesOddPathsAndTagPlusDigest() {

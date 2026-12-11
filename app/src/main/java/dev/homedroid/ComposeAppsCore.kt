@@ -280,7 +280,8 @@ object ComposeAppsCore {
      * Pins every image of [project], once per written reference. A reference that [stored] has a
      * pin for keeps it and its stored ports, without the network, so an edit never moves a pin
      * and works offline. Any other reference takes the [requested] pin (the one the user saw in
-     * the report) when its repository is the reference's, else what [resolve] gives for its tag,
+     * the report) when it is written with a tag and no digest ([ComposeCore.followed]) and the
+     * pin's repository is the reference's, else what [resolve] gives for its tag or digest,
      * and its image is read by that digest with [inspect]. When a check reads an image anyway, it
      * also tries to read the kept pins by digest, for the total size and the warnings (a digest is
      * content-addressed: nothing moves). That read is best effort: a kept pin whose image cannot
@@ -312,8 +313,9 @@ object ComposeAppsCore {
                 if (!online) continue
             }
             try {
+                // A digest written in the file is never replaced: a requested pin applies to a tag only.
                 val digest = kept?.digest
-                    ?: requested[ref]?.digest?.takeIf { ComposeCore.repository(it) == ComposeCore.repository(ref) }
+                    ?: requested[ref]?.digest?.takeIf { ComposeCore.followed(ref) && ComposeCore.repository(it) == ComposeCore.repository(ref) }
                     ?: resolve(ComposeCore.pullRef(ref))
                 val info = inspect(digest)
                 if (kept == null) {

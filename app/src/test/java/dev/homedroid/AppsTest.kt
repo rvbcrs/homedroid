@@ -409,6 +409,26 @@ class AppsTest {
         assertSame(builtin, CustomCatalog.get(g, builtin, { logs += it }, failing))
         assertTrue(logs.any { "boom" in it })
     }
+    @Test fun anUnreadableCustomFileLeavesBuiltInsIntactAndIsKept() {
+        val builtin = Apps.parse(catalogFile().readText())
+        val f = File(tmp.root, "custom-apps.json"); CustomAppsCore.save(f, listOf(custom("custom-aaaa")))
+        val text = f.readText()
+        assertTrue(f.setReadable(false))
+        try {
+            org.junit.Assume.assumeFalse("the file is still readable (running as root?)", f.canRead())
+            val logs = ArrayList<String>()
+            assertEquals(builtin.map { it.id }, CustomCatalog.get(f, builtin, { logs += it }).map { it.id })
+            assertTrue(logs.toString(), logs.any { "unreadable" in it })
+            // Saving fails instead of moving the file aside.
+            assertThrows(java.io.IOException::class.java) { CustomCatalog.saveCompose(f, emptyList()) }
+            assertThrows(java.io.IOException::class.java) { CustomCatalog.save(f, emptyList()) }
+            assertFalse(File(tmp.root, "custom-apps.json" + CustomAppsCore.BROKEN_SUFFIX).exists())
+        } finally {
+            f.setReadable(true)
+        }
+        assertEquals(text, f.readText())
+        assertEquals(listOf("custom-aaaa"), CustomCatalog.load(f).map { it.id })
+    }
     @Test fun catalogCacheLogsSkippedEntries() {
         val builtin = Apps.parse(catalogFile().readText())
         val f = File(tmp.root, "custom-apps.json").apply { writeText("""[{"id":"x"},""" + CustomAppsCore.toJson(custom("custom-aaaa")) + "]") }

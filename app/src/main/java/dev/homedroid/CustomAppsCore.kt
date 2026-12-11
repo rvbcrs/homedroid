@@ -201,16 +201,17 @@ object CustomAppsCore {
      * Writes [apps], then every entry of the old file that does not parse as a valid [CustomApp]
      * (a compose module, a hand edit, or an entry from an older or newer Homedroid), unchanged:
      * [load] skips those, so they are not in [apps], but they may still own an installed module,
-     * data and an image. A kept entry with the id of one of [apps] is dropped. A file that is not a
-     * JSON array is moved to [BROKEN_SUFFIX] first. Writes beside the target and renames, so a
-     * crash never leaves half a file.
+     * data and an image. A kept image entry with the id of one of [apps] is dropped; a compose
+     * entry never is. A file that is not a JSON array is moved to [BROKEN_SUFFIX] first; a file
+     * that cannot be read throws [IOException] and stays as it is. Writes beside the target and
+     * renames, so a crash never leaves half a file.
      */
     fun save(file: File, apps: List<CustomApp>, log: (String) -> Unit = {}) =
         writeEntries(file, apps.map(::toJson), ::fromJson, log)
 
     /**
      * Ids of the entries [save] keeps without loading them, compose modules among them; a new
-     * module must not reuse one.
+     * module must not reuse one. Throws [IOException] when the file cannot be read.
      */
     fun preservedIds(file: File): Set<String> = keptEntries(file, ::fromJson).orEmpty().mapNotNullTo(HashSet(), ::rawId)
 
@@ -247,8 +248,11 @@ object CustomAppsCore {
 
     /**
      * The writer behind both savers: [entries] (each with its `id`), then every entry of the old
-     * file that [parse] refuses, unchanged and in file order. A kept entry with the id of one of
-     * [entries] is dropped. See [save].
+     * file that [parse] refuses, unchanged and in file order. A kept entry with the id and the
+     * kind (its `kind`, or none) of one of [entries] is dropped; an entry of the other kind is
+     * always kept, so an image save never removes a compose module, nor the other way round. See
+     * [save]. Throws [IOException] when the file cannot be read or written; then a file that
+     * could not be read is left as it was.
      */
     internal fun writeEntries(file: File, entries: List<JSONObject>, parse: (JSONObject) -> Any, log: (String) -> Unit) {
         file.absoluteFile.parentFile?.mkdirs()
@@ -259,20 +263,25 @@ object CustomAppsCore {
             log("${file.name}: not a JSON array; moved to ${broken.name} and written afresh")
             emptyList()
         }
-        val ids = entries.mapNotNullTo(HashSet(), ::rawId)
+        val written = entries.mapNotNullTo(HashSet()) { e -> rawId(e)?.let { it to rawKind(e) } }
         val out = JSONArray(entries)
-        kept.filter { rawId(it) !in ids }.forEach { out.put(it) }
+        kept.filter { e -> rawId(e)?.let { it to rawKind(e) } !in written }.forEach { out.put(it) }
         val tmp = File(file.path + ".tmp")
         tmp.writeText(out.toString())
         if (!tmp.renameTo(file)) throw IOException("cannot replace ${file.name}")
     }
 
-    /** Entries of [file] that [parse] refuses, in file order; null when the file is not a JSON array. */
+    /**
+     * Entries of [file] that [parse] refuses, in file order; null when the file is not a JSON
+     * array. A file that cannot be read throws [IOException]: a read error is not proof that the
+     * file is broken, so it must not be moved aside.
+     */
     private fun keptEntries(file: File, parse: (JSONObject) -> Any): List<Any>? {
         if (!file.isFile) return emptyList()
+        val text = file.readText()
         val array = try {
-            JSONArray(file.readText())
-        } catch (e: Exception) {
+            JSONArray(text)
+        } catch (e: JSONException) {
             return null
         }
         return (0 until array.length()).map { array.get(it) }.filter { entry ->
@@ -281,6 +290,9 @@ object CustomAppsCore {
     }
 
     private fun rawId(entry: Any): String? = (entry as? JSONObject)?.opt("id") as? String
+
+    /** An entry's `kind` as text: "" for none (an image module), "compose" for a compose module. */
+    private fun rawKind(entry: Any): String = (entry as? JSONObject)?.opt("kind")?.toString().orEmpty()
 
     /** `/app/data` becomes `app-data`: the folder name under the module's volume directory. */
     fun volumeName(guest: String): String {
