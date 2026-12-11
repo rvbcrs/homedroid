@@ -24,6 +24,8 @@ object ComposeCore {
     val REPLACEMENT_RANGE = 21000..21999
     /** `port_replaced` owner of a host port below 1024, which Android does not let an app bind. */
     const val OWNER_LOW = "low"
+    /** `port_replaced` owner of a host port inside [INTERNAL_RANGE], which the tailnet refuses. */
+    const val OWNER_RESERVED = "reserved"
 
     /**
      * Every report code. Kept as one literal of string constants: the dashboard test reads it from
@@ -771,12 +773,13 @@ object ComposeCore {
      * Gives every guest port of [project] a real port. A [stored] real port stays while its guest
      * port keeps its kind (the same host port as written; internal and published ports stay in
      * their own range), so assignments never move on their own. A host port as written is used
-     * when it is 1024 or above, not [taken], not used by another guest port of this module, and
-     * not [inUse]; otherwise the lowest free port of [REPLACEMENT_RANGE] replaces it, with a
-     * `port_replaced` warning naming the owner (a [taken] name, a service of this module,
-     * [OWNER_LOW] or [CustomAppsCore.OWNER_PHONE]). Published ports without a host port get a
-     * free port of [REPLACEMENT_RANGE], internal ones of [INTERNAL_RANGE]. A guest port that gets
-     * none, or one past [PortMapCore.MAX_ENTRIES], is a `ports_exhausted` refusal {port}.
+     * when it is 1024 or above, outside [INTERNAL_RANGE], not [taken], not used by another guest
+     * port of this module, and not [inUse]; otherwise the lowest free port of [REPLACEMENT_RANGE]
+     * replaces it, with a `port_replaced` warning naming the owner ([OWNER_RESERVED], a [taken]
+     * name, a service of this module, [OWNER_LOW] or [CustomAppsCore.OWNER_PHONE]). Published
+     * ports without a host port get a free port of [REPLACEMENT_RANGE], internal ones of
+     * [INTERNAL_RANGE]. A guest port that gets none, or one past [PortMapCore.MAX_ENTRIES], is a
+     * `ports_exhausted` refusal {port}.
      */
     fun assignPorts(
         project: Project, imagePorts: Map<String, List<Int>>, stored: Map<Int, PortAssignment>,
@@ -806,7 +809,7 @@ object ComposeCore {
             val wanted = g.published?.wanted
             val keep = when {
                 g.published == null -> s.real in INTERNAL_RANGE
-                wanted != null -> s.wanted == wanted
+                wanted != null -> s.wanted == wanted && s.real !in INTERNAL_RANGE
                 else -> s.real !in INTERNAL_RANGE
             }
             if (keep && s.real !in owners) put(g, s.real, wanted)
@@ -816,11 +819,14 @@ object ComposeCore {
             if (g.port in out) continue
             val p = g.published ?: continue
             val wanted = p.wanted ?: continue
-            if (wanted >= 1024 && free(wanted)) {
+            // The tailnet refuses the internal range, so a published port there would not be reachable.
+            val reserved = wanted in INTERNAL_RANGE
+            if (wanted >= 1024 && !reserved && free(wanted)) {
                 put(g, wanted, wanted)
                 continue
             }
-            val owner = taken[wanted] ?: owners[wanted] ?: if (wanted < 1024) OWNER_LOW else CustomAppsCore.OWNER_PHONE
+            val owner = if (reserved) OWNER_RESERVED
+                else taken[wanted] ?: owners[wanted] ?: if (wanted < 1024) OWNER_LOW else CustomAppsCore.OWNER_PHONE
             val real = REPLACEMENT_RANGE.firstOrNull(::free)
             if (real == null) {
                 exhausted(g)

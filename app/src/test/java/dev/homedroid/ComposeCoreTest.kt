@@ -547,6 +547,29 @@ class ComposeCoreTest {
         }
     }
 
+    @Test fun assignInternalRangeReplaced() {
+        // A host port inside the internal range would be refused from the tailnet: replaced, never probed.
+        val p = web("ports: [\"20005:80\"]")
+        val probes = ArrayList<Int>()
+        assign(p, inUse = { probes += it; false }).let {
+            assertEquals(mapOf(80 to PortAssignment(21000, 20005)), it.ports)
+            assertEquals(
+                listOf(Line(LEVEL_WARN, "port_replaced", 4, "web", mapOf("wanted" to "20005", "real" to "21000", "owner" to ComposeCore.OWNER_RESERVED))),
+                it.lines,
+            )
+            assertEquals(listOf(21000), probes)
+        }
+        // A stored assignment that used it as written is evaluated again; a stored replacement stays.
+        assign(p, stored = mapOf(80 to PortAssignment(20005, 20005))).let {
+            assertEquals(mapOf(80 to PortAssignment(21000, 20005)), it.ports)
+            assertEquals(ComposeCore.OWNER_RESERVED, it.lines.single().params["owner"])
+        }
+        assign(p, stored = mapOf(80 to PortAssignment(21003, 20005))).let {
+            assertEquals(mapOf(80 to PortAssignment(21003, 20005)), it.ports)
+            assertTrue(it.lines.isEmpty())
+        }
+    }
+
     @Test fun assignKeepsStored() {
         val p = web("ports: [\"8000:80\"]")
         assign(p, stored = mapOf(80 to PortAssignment(21003, 8000))).let {
