@@ -25,17 +25,27 @@ if [[ -z "$ndk" ]]; then
   ndk="$(ls -d "$sdk"/ndk/* 2>/dev/null | sort -V | tail -1 || true)"
 fi
 [[ -d "$ndk" ]] || { echo "Android NDK not found; set ANDROID_NDK_HOME" >&2; exit 1; }
-tc="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+# The prebuilt dir is named "-x86_64" on every host (the macOS binaries are universal).
+tc="$ndk/toolchains/llvm/prebuilt/$(uname -s | tr '[:upper:]' '[:lower:]')-x86_64/bin"
 
 if (($#)); then abis=("$@"); else abis=(arm64-v8a armeabi-v7a x86_64); fi
+
+# GNU coreutils on Linux; the BSD equivalents on a macOS host.
+jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
+# macOS has a sha256sum too, but without --quiet: use it only when it is GNU's.
+if sha256sum --version 2>/dev/null | grep -q GNU; then
+  sha256check() { sha256sum -c --quiet; }
+else
+  sha256check() { shasum -a 256 -c --quiet; }
+fi
 
 # fetch <file> <sha256> <url>...: download with fallbacks and verify
 fetch() {
   local file=$1 sum=$2; shift 2
-  if [[ ! -f "$file" ]] || ! echo "$sum  $file" | sha256sum -c --quiet 2>/dev/null; then
+  if [[ ! -f "$file" ]] || ! echo "$sum  $file" | sha256check 2>/dev/null; then
     for url in "$@"; do curl -fsSL --retry 2 --max-time 120 -o "$file" "$url" && break; done
   fi
-  echo "$sum  $file" | sha256sum -c --quiet
+  echo "$sum  $file" | sha256check
 }
 
 mkdir -p "$work"
@@ -91,7 +101,7 @@ Checking getconf large file support flags work: OK
 ANS
       CC="$cc" AR="$tc/llvm-ar" ./configure --prefix="$prefix" --disable-rpath --disable-python \
         --cross-compile --cross-answers=cross-answers.txt >/dev/null
-      make -j"$(nproc)" >/dev/null
+      make -j"$jobs" >/dev/null
       mkdir -p "$prefix/lib" "$prefix/include"
       "$tc/llvm-ar" rcs "$prefix/lib/libtalloc.a" bin/default/talloc.c*.o
       cp talloc.h "$prefix/include/"
@@ -103,14 +113,28 @@ ANS
   (
     cd "proot-build-$abi/src"
     # Newer clang rejects implicit declarations; this file forgot <string.h>.
-    sed -i '1i #include <string.h>' extension/ashmem_memfd/ashmem_memfd.c
+    # Rewritten through a temp file: GNU and BSD sed disagree on -i.
+    { echo '#include <string.h>'; cat extension/ashmem_memfd/ashmem_memfd.c; } > ashmem_memfd.c.tmp
+    mv ashmem_memfd.c.tmp extension/ashmem_memfd/ashmem_memfd.c
     for p in "$here"/patches/proot-*.patch; do patch -s -p1 -d .. < "$p"; done
     # Passed via the environment: the makefile appends its own flags with +=.
     export PROOT_UNBUNDLE_LOADER=/nonexistent # loaders come from PROOT_LOADER at runtime
     export CPPFLAGS="-I$prefix/include -DARG_MAX=131072 -DVERSION=\\\"$PROOT_VERSION\\\""
     export LDFLAGS="-L$prefix/lib"
-    make -j"$(nproc)" CC="$cc" STRIP="$tc/llvm-strip" OBJCOPY="$tc/llvm-objcopy" OBJDUMP="$tc/llvm-objdump" \
-      proot >/dev/null
+    mk=(-j"$jobs" CC="$cc" STRIP="$tc/llvm-strip" OBJCOPY="$tc/llvm-objcopy" OBJDUMP="$tc/llvm-objdump")
+    # The makefile writes loader/loader-info.c (where the loader's POKEDATA workaround stub
+    # sits) with readelf and gawk's strtonum. A macOS host has neither, which would silently
+    # write an offset of 0: build the loader first and write that file the same way here.
+    if ! command -v readelf >/dev/null || ! awk 'BEGIN { exit strtonum("0x10") != 16 }' 2>/dev/null; then
+      make "${mk[@]}" loader/loader >/dev/null
+      sym() { "$tc/llvm-readelf" -s loader/loader | awk -v name="$1" '$8 == name { print $2 }'; }
+      stub="$(sym pokedata_workaround)"
+      if [[ -n "$stub" ]]; then
+        printf '#include <unistd.h>\nconst ssize_t offset_to_pokedata_workaround=%d;\n' \
+          $((16#$stub - 16#$(sym _start))) > loader/loader-info.c
+      fi
+    fi
+    make "${mk[@]}" proot >/dev/null
     mkdir -p "$out/$abi"
     "$tc/llvm-strip" proot -o "$out/$abi/libproot.so"
     cp loader/loader "$out/$abi/libproot-loader.so"

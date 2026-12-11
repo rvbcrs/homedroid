@@ -1,0 +1,456 @@
+Adds --port-map=GUEST:REAL[:lo],...: a guest port -> real port map for the traced process
+tree, so each compose module can bind its own 80 or 5432 while sharing the phone's network.
+bind() of a listed guest port binds its real port (on 127.0.0.1 / ::ffff:127.0.0.1 for "lo"
+entries); connect() to a loopback address and a listed guest port goes to its real port. The
+rewritten sockaddr is pushed to the tracee's stack, so its own buffer is never modified. A bad
+value makes proot exit before the guest starts.
+
+--- a/src/GNUmakefile
++++ b/src/GNUmakefile
+@@ -83,6 +83,7 @@
+ 	extension/hidden_files/hidden_files.o \
+ 	extension/mountinfo/mountinfo.o \
+ 	extension/port_switch/port_switch.o \
++	extension/port_map/port_map.o \
+ 	extension/sysvipc/sysvipc.o \
+ 	extension/sysvipc/sysvipc_msg.o \
+ 	extension/sysvipc/sysvipc_sem.o \
+--- a/src/cli/proot.c
++++ b/src/cli/proot.c
+@@ -337,6 +337,25 @@
+         return 0;
+ }
+ 
++static int handle_option_port_map(Tracee *tracee, const Cli *cli UNUSED, const char *value)
++{
++	if (get_extension(tracee, port_map_callback) != NULL) {
++		note(tracee, ERROR, USER, "option --port-map was already specified");
++		return -1;
++	}
++
++	/* Refuse a bad map before the guest starts.  */
++	if (initialize_extension(tracee, port_map_callback, value) < 0) {
++		note(tracee, ERROR, USER,
++			"invalid --port-map '%s': expected GUEST:REAL or GUEST:REAL:lo, "
++			"comma-separated, ports 1-65535, at most 64 entries, each GUEST port once",
++			value);
++		return -1;
++	}
++
++	return 0;
++}
++
+ /**
+  * Initialize @tracee->qemu.
+  */
+--- a/src/cli/proot.h
++++ b/src/cli/proot.h
+@@ -69,6 +69,7 @@
+ static int handle_option_L(Tracee *tracee, const Cli *cli, const char *value);
+ static int handle_option_H(Tracee *tracee, const Cli *cli, const char *value);
+ static int handle_option_p(Tracee *tracee, const Cli *cli, const char *value);
++static int handle_option_port_map(Tracee *tracee, const Cli *cli, const char *value);
+ 
+ static int pre_initialize_bindings(Tracee *, const Cli *, size_t, char *const *, size_t);
+ static int post_initialize_exe(Tracee *, const Cli *, size_t, char *const *, size_t);
+@@ -280,6 +281,18 @@
+           .description = "Modify bindings to protected ports to use a higher port number.",
+           .detail = "",
+         },
++	{ .class = "Extension options",
++	  .arguments = {
++		{ .name = "--port-map", .separator = '=', .value = "list" },
++		{ .name = NULL, .separator = '\0', .value = NULL } },
++	  .handler = handle_option_port_map,
++	  .description = "Map guest ports to real ports: *list* is GUEST:REAL[:lo],...",
++	  .detail = "\tA bind(2) to a listed GUEST port binds its REAL port instead,\n\
++\ton 127.0.0.1 (::ffff:127.0.0.1 for IPv6) when the entry ends in\n\
++\t\":lo\".  A connect(2) to a loopback address and a listed GUEST port\n\
++\tgoes to its REAL port.  Ports are 1-65535, at most 64 entries, each\n\
++\tGUEST port once.",
++	},
+         { .class = "Extension options",
+           .arguments = {
+                 { .name = "-L", .separator = '\0', .value = NULL },
+--- a/src/extension/extension.h
++++ b/src/extension/extension.h
+@@ -229,6 +229,7 @@
+ extern int fake_id0_callback(Extension *extension, ExtensionEvent event, intptr_t d1, intptr_t d2);
+ extern int hidden_files_callback(Extension *extension, ExtensionEvent event, intptr_t d1, intptr_t d2);
+ extern int port_switch_callback(Extension *extension, ExtensionEvent event, intptr_t d1, intptr_t d2);
++extern int port_map_callback(Extension *extension, ExtensionEvent event, intptr_t d1, intptr_t d2);
+ extern int link2symlink_callback(Extension *extension, ExtensionEvent event, intptr_t d1, intptr_t d2);
+ extern int fix_symlink_size_callback(Extension *extension, ExtensionEvent event, intptr_t d1, intptr_t d2);
+ #if defined(__ANDROID__) || defined(__BIONIC__)
+--- a/src/extension/port_map/port_map.c
++++ b/src/extension/port_map/port_map.c
+@@ -0,0 +1,369 @@
++/* -*- c-set-style: "K&R"; c-basic-offset: 8 -*-
++ *
++ * This file is part of PRoot.
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA
++ * 02110-1301 USA.
++ */
++
++/* --port-map=GUEST:REAL[:lo],...: gives the traced process tree its own
++ * guest port -> real port map, so several trees can each "listen on 80"
++ * or run their own server on 5432 while sharing one network.
++ *
++ * - bind: a mapped guest port becomes its real port; for an "lo" entry
++ *   the address becomes 127.0.0.1 (IPv4) or ::ffff:127.0.0.1 (IPv6, so
++ *   a dual-stack socket still accepts IPv4 loopback clients).
++ * - connect: to 127.0.0.0/8, ::1 or ::ffff:127.0.0.0/104, a mapped guest
++ *   port becomes its real port.
++ *
++ * Modelled on port_switch, but the rewritten sockaddr is pushed to a copy
++ * on the tracee's stack (like the AF_UNIX translation in syscall/socket.c)
++ * instead of overwriting the tracee's own buffer: the program never sees
++ * the real port in its memory, and a retried call is translated again
++ * from the guest port.  Only bind, connect and socketcall are filtered,
++ * with no sysexit stage, and nothing is printed.  */
++
++#include <sys/socket.h>  /* AF_INET*, struct sockaddr_storage, */
++#include <netinet/in.h>  /* struct sockaddr_in*, IN6_IS_ADDR_*, */
++#include <arpa/inet.h>   /* hton*, ntoh*, */
++#include <linux/net.h>   /* SYS_BIND, SYS_CONNECT, */
++#include <stdbool.h>     /* bool, */
++#include <stddef.h>      /* offsetof, */
++#include <stdint.h>      /* intptr_t, uint*_t, */
++#include <string.h>      /* memset(3), memcpy(3), strncmp(3), */
++#include <errno.h>       /* E*, errno, */
++#include <talloc.h>      /* talloc_*, */
++
++#include "extension/extension.h"
++#include "syscall/sysnum.h"
++#include "tracee/tracee.h"
++#include "tracee/reg.h"
++#include "tracee/mem.h"
++#include "tracee/abi.h"
++
++#define PORT_MAP_MAX_ENTRIES 64
++
++typedef struct {
++	uint16_t guest;
++	uint16_t real;
++	bool loopback;
++} PortMapEntry;
++
++typedef struct {
++	size_t count;
++	PortMapEntry entries[PORT_MAP_MAX_ENTRIES];
++} PortMapConfig;
++
++/**
++ * Parse a decimal port (1-65535, no sign, no spaces) at *@cursor into
++ * @port and advance *@cursor past it.  Returns -1 if there is none.
++ */
++static int parse_port(const char **cursor, uint16_t *port)
++{
++	const char *s = *cursor;
++	unsigned long value = 0;
++	size_t digits = 0;
++
++	while (*s >= '0' && *s <= '9') {
++		if (++digits > 5)
++			return -1;
++		value = value * 10 + (unsigned long) (*s - '0');
++		s++;
++	}
++	if (digits == 0 || value < 1 || value > 65535)
++		return -1;
++
++	*port = (uint16_t) value;
++	*cursor = s;
++	return 0;
++}
++
++/**
++ * Fill @config from @value: comma-separated GUEST:REAL or GUEST:REAL:lo,
++ * at most PORT_MAP_MAX_ENTRIES of them, each guest port once.  Returns -1
++ * if @value is anything else.
++ */
++static int parse_port_map(PortMapConfig *config, const char *value)
++{
++	const char *s = value;
++
++	config->count = 0;
++	if (s == NULL || *s == '\0')
++		return -1;
++
++	while (true) {
++		PortMapEntry entry = { 0, 0, false };
++		size_t i;
++
++		if (config->count == PORT_MAP_MAX_ENTRIES)
++			return -1;
++
++		if (parse_port(&s, &entry.guest) < 0 || *s != ':')
++			return -1;
++		s++;
++		if (parse_port(&s, &entry.real) < 0)
++			return -1;
++		if (strncmp(s, ":lo", 3) == 0) {
++			entry.loopback = true;
++			s += 3;
++		}
++
++		for (i = 0; i < config->count; i++) {
++			if (config->entries[i].guest == entry.guest)
++				return -1;
++		}
++		config->entries[config->count++] = entry;
++
++		if (*s == '\0')
++			return 0;
++		if (*s != ',')
++			return -1;
++		s++;
++	}
++}
++
++static const PortMapEntry *find_entry(const PortMapConfig *config, uint16_t guest)
++{
++	size_t i;
++
++	for (i = 0; i < config->count; i++) {
++		if (config->entries[i].guest == guest)
++			return &config->entries[i];
++	}
++	return NULL;
++}
++
++/**
++ * Rewrite the @size bytes of sockaddr read into @addr for a bind
++ * (@is_bind) or a connect.  Returns the number of bytes to push to the
++ * tracee if @addr was changed, otherwise 0.
++ */
++static size_t map_sockaddr(const PortMapConfig *config, bool is_bind,
++			struct sockaddr_storage *addr, word_t size)
++{
++	const PortMapEntry *entry;
++
++	switch (addr->ss_family) {
++	case AF_INET: {
++		struct sockaddr_in *in = (struct sockaddr_in *) addr;
++
++		if (size < sizeof(struct sockaddr_in))
++			return 0;
++		if (!is_bind && (ntohl(in->sin_addr.s_addr) >> 24) != 127)
++			return 0;
++
++		entry = find_entry(config, ntohs(in->sin_port));
++		if (entry == NULL)
++			return 0;
++
++		in->sin_port = htons(entry->real);
++		if (is_bind && entry->loopback)
++			in->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
++
++		return size > sizeof(struct sockaddr_in) ? size : sizeof(struct sockaddr_in);
++	}
++
++	case AF_INET6: {
++		struct sockaddr_in6 *in6 = (struct sockaddr_in6 *) addr;
++
++		/* The kernel accepts the RFC 2133 size, without sin6_scope_id.  */
++		if (size < offsetof(struct sockaddr_in6, sin6_scope_id))
++			return 0;
++		if (!is_bind
++		    && !IN6_IS_ADDR_LOOPBACK(&in6->sin6_addr)
++		    && !(IN6_IS_ADDR_V4MAPPED(&in6->sin6_addr) && in6->sin6_addr.s6_addr[12] == 127))
++			return 0;
++
++		entry = find_entry(config, ntohs(in6->sin6_port));
++		if (entry == NULL)
++			return 0;
++
++		in6->sin6_port = htons(entry->real);
++		if (is_bind && entry->loopback) {
++			/* ::ffff:127.0.0.1 */
++			memset(&in6->sin6_addr, 0, sizeof(in6->sin6_addr));
++			in6->sin6_addr.s6_addr[10] = 0xff;
++			in6->sin6_addr.s6_addr[11] = 0xff;
++			in6->sin6_addr.s6_addr[12] = 127;
++			in6->sin6_addr.s6_addr[15] = 1;
++			in6->sin6_flowinfo = 0;
++			in6->sin6_scope_id = 0;
++		}
++
++		return size > sizeof(struct sockaddr_in6) ? size : sizeof(struct sockaddr_in6);
++	}
++
++	default:
++		return 0;
++	}
++}
++
++/**
++ * Translate the sockaddr of @size bytes at @address in the @tracee
++ * memory.  If it is changed, *@address is set to a translated copy on
++ * the tracee's stack and 1 is returned; 0 if nothing is to be done,
++ * -errno if the copy could not be pushed.
++ */
++static int push_mapped_sockaddr(Tracee *tracee, const PortMapConfig *config, bool is_bind,
++			word_t *address, word_t size)
++{
++	struct sockaddr_storage addr;
++	size_t length;
++	word_t copy;
++	int status;
++
++	/* The kernel reads the length as an int: only the low half of a
++	 * 64-bit register counts.  Leave every length it refuses to it.  */
++	size = (uint32_t) size;
++	if (*address == 0 || size < sizeof(sa_family_t) || size > sizeof(addr))
++		return 0;
++
++	memset(&addr, 0, sizeof(addr));
++	if (read_data(tracee, &addr, *address, size) < 0)
++		return 0;
++
++	length = map_sockaddr(config, is_bind, &addr, size);
++	if (length == 0)
++		return 0;
++
++	copy = alloc_mem(tracee, length);
++	if (copy == 0)
++		return -EFAULT;
++
++	status = write_data(tracee, copy, &addr, length);
++	if (status < 0)
++		return status;
++
++	*address = copy;
++	return 1;
++}
++
++/**
++ * socketcall(SYS_BIND/SYS_CONNECT, args): push a copy of the argument
++ * array that points to the translated sockaddr, so the tracee's own
++ * array stays untouched.
++ */
++static int map_socketcall(Tracee *tracee, const PortMapConfig *config, bool is_bind)
++{
++	const size_t word_size = sizeof_word(tracee);
++	word_t args_addr = peek_reg(tracee, CURRENT, SYSARG_2);
++	word_t args[3];
++	uint8_t buffer[3 * sizeof(word_t)];
++	word_t copy;
++	size_t i;
++	int status;
++
++	for (i = 0; i < 3; i++) {
++		args[i] = peek_word(tracee, args_addr + i * word_size);
++		if (errno != 0)
++			return 0;
++	}
++
++	status = push_mapped_sockaddr(tracee, config, is_bind, &args[1], args[2]);
++	if (status <= 0)
++		return status;
++
++	for (i = 0; i < 3; i++) {
++		if (word_size == sizeof(uint32_t)) {
++			uint32_t word = (uint32_t) args[i];
++			memcpy(buffer + i * word_size, &word, word_size);
++		}
++		else
++			memcpy(buffer + i * word_size, &args[i], word_size);
++	}
++
++	copy = alloc_mem(tracee, 3 * word_size);
++	if (copy == 0)
++		return -EFAULT;
++
++	status = write_data(tracee, copy, buffer, 3 * word_size);
++	if (status < 0)
++		return status;
++
++	poke_reg(tracee, SYSARG_2, copy);
++	return 0;
++}
++
++static int map_syscall_enter(Tracee *tracee, const PortMapConfig *config)
++{
++	word_t address;
++	int status;
++
++	switch (get_sysnum(tracee, CURRENT)) {
++	case PR_bind:
++	case PR_connect:
++		address = peek_reg(tracee, CURRENT, SYSARG_2);
++		status = push_mapped_sockaddr(tracee, config, get_sysnum(tracee, CURRENT) == PR_bind,
++					&address, peek_reg(tracee, CURRENT, SYSARG_3));
++		if (status <= 0)
++			return status;
++		poke_reg(tracee, SYSARG_2, address);
++		return 0;
++
++	case PR_socketcall:
++		switch (peek_reg(tracee, CURRENT, SYSARG_1)) {
++		case SYS_BIND:
++			return map_socketcall(tracee, config, true);
++		case SYS_CONNECT:
++			return map_socketcall(tracee, config, false);
++		default:
++			return 0;
++		}
++
++	default:
++		return 0;
++	}
++}
++
++int port_map_callback(Extension *extension, ExtensionEvent event, intptr_t data1,
++		intptr_t data2 UNUSED)
++{
++	switch (event) {
++	case INITIALIZATION: {
++		static FilteredSysnum filtered_sysnums[] = {
++			{ PR_bind,	 0 },
++			{ PR_connect,	 0 },
++			{ PR_socketcall, 0 },
++			FILTERED_SYSNUM_END,
++		};
++		PortMapConfig *config;
++
++		config = talloc_zero(extension, PortMapConfig);
++		if (config == NULL)
++			return -1;
++
++		if (parse_port_map(config, (const char *) data1) < 0)
++			return -1;
++
++		extension->config = config;
++		extension->filtered_sysnums = filtered_sysnums;
++		return 0;
++	}
++
++	case INHERIT_PARENT:
++		/* Every process of the tree shares the same map.  */
++		return 0;
++
++	case SYSCALL_ENTER_END:
++		/* PRoot (or another extension) already failed this syscall.  */
++		if ((int) data1 < 0)
++			return 0;
++		return map_syscall_enter(TRACEE(extension),
++					talloc_get_type_abort(extension->config, PortMapConfig));
++
++	default:
++		return 0;
++	}
++}

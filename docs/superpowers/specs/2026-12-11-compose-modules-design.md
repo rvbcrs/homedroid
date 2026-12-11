@@ -522,6 +522,26 @@ Short emulator checks before the code that depends on them:
    not, and loopback-only entries are not reachable from the LAN. With the tailscaled
    setting, a port in the internal range is refused from the tailnet and a published one
    is not.
+
+   Note, 2026-12-11: the proot half passed on the emulator (Pixel 6 Pro AVD, Android 13,
+   arm64, kernel 5.15). The runs used Homedroid's app context (a shell from its own sshd:
+   `untrusted_app` with the app seccomp filter), the argv of a running image module's proot
+   and `--port-map=80:8080,5432:20001:lo`, once in proot's seccomp mode and once with
+   `PROOT_NO_SECCOMP=1`, with the same results. The built-in web server, which uses 8080,
+   was turned off for the run. A listener on guest 80 answered on `127.0.0.1:8080` from
+   outside the map, and by guest port (`127.0.0.1`, `::1`, `::ffff:127.0.0.1`) from a second
+   proot with the same map and from a child in the same tree; `127.0.0.1:80` was refused
+   outside the map. The loopback-only 5432 was bound on `127.0.0.1:20001` (IPv4 socket) or
+   `::ffff:127.0.0.1:20001` (dual-stack IPv6 socket; the plan chose this over `::1`), answered
+   on `127.0.0.1:20001` and was refused on the LAN address `10.0.2.15:20001`.
+   `python3 -m http.server --bind :: 5432` answered `http://127.0.0.1:5432/` from inside the
+   map. Malformed values, 65 entries and a repeated option make proot exit with an error before
+   the guest runs; 64 entries are accepted. Limits found: a socket with `IPV6_V6ONLY` cannot
+   bind a loopback-only entry (`EINVAL`), so PostgreSQL with `listen_addresses = '*'` keeps
+   its IPv4 socket and logs a warning for the IPv6 one; a client that tries only `::1` does not
+   reach a loopback-only entry; `getsockname` reports the real port. Not yet checked: the
+   armeabi-v7a and x86_64 builds at runtime (they compile on a macOS host), CI, and the
+   tailscaled half, which comes with the tailscaled setting.
 2. **Privilege drops.** Which of `setpriv`, `su-exec`, `gosu`, `s6-setuidgid`, `chpst` fail under
    proot `-0`; the `setpriv` shim lets Uptime Kuma start with its own entrypoint.
 3. **Databases.** Official `postgres`, `mariadb` and `valkey` images start with the adaptations,

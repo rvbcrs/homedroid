@@ -27,6 +27,8 @@ class Alpine(private val ctx: Context, private val paths: Paths) {
      * a pulled container image. Pair with [processEnv]. [binds] maps host folders onto guest
      * paths; [sysvipc] emulates System V IPC, which Android kernels lack (PostgreSQL needs it).
      * [portSwitch] adds proot's `-p`, which maps ports below 1024 onto free high ones.
+     * [portMap] adds `--port-map=<value>`, a [PortMapCore.option] string that gives the process
+     * tree its own guest port -> real port map.
      */
     fun command(
         argv: List<String>,
@@ -37,11 +39,13 @@ class Alpine(private val ctx: Context, private val paths: Paths) {
         baseEnv: Map<String, String> = BASE_ENV,
         sysvipc: Boolean = false,
         portSwitch: Boolean = false,
+        portMap: String? = null,
     ): List<String> = buildList {
         add(paths.exe("proot"))
         addAll(listOf("-0", "--link2symlink", "--kill-on-exit", "-r", rootfs.path, "-w", workdir))
         if (sysvipc) add("--sysvipc")
         if (portSwitch) add("-p")
+        if (portMap != null) add("--port-map=$portMap")
         for (bind in BINDS) addAll(listOf("-b", bind))
         // Android hides these from apps; programs that read them get plausible stand-ins.
         for (name in FAKE_PROC.keys + "meminfo") addAll(listOf("-b", "${File(meta, "proc/$name").path}:/proc/$name"))
