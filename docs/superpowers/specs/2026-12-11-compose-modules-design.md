@@ -1,6 +1,7 @@
 # Compose modules: add a docker-compose project from the dashboard
 
-Status: draft for the owner's review, 2026-12-11. Follows the custom image modules feature
+Status: draft for the owner's review, 2026-12-11. Revised after a builder review the same day,
+with the owner's answer on taken ports. Follows the custom image modules feature
 (`2026-12-10-custom-image-modules-design.md`), which is built and merged.
 
 ## Intent
@@ -111,6 +112,14 @@ Found in the code as it is today:
   module that uses it is installed.
 - Linux hands out outgoing (ephemeral) ports from 32768–60999; a listening port in that range
   can collide with an outgoing connection.
+- tailscaled runs in userspace mode and forwards every tailnet connection to `127.0.0.1` on the
+  same port (`Tailscale.kt`), so anything listening on loopback is reachable from the whole
+  tailnet. Homedroid's patched tailscaled already has one hook in that path:
+  `TS_LOCAL_PORT_MAP` (`native/patches/tailscale-local-port-map.patch`, used for DNS 53 → 1053).
+- `Deploys.RESERVED_PORTS` (2019, 2283, 5432, 6379, 8022, 8080, 8081, 8090, 8091, 8096, 8123,
+  8800, 8801) and the built-in UI ports (for example 3000 AdGuard Home, 8000 Vaultwarden) are
+  refused for custom modules today, installed or not. Several common upstream defaults are in
+  that list (Immich 2283, anything on 8080, Gitea 3000).
 - `Spec` must stay deterministic; anything generated (ports, passwords) is generated once and
   stored. `GET /api/modules` and `/api/overview` must not do network I/O.
 
@@ -338,34 +347,53 @@ reach theirs.
 
 | Port | Real port | Bound on |
 | --- | --- | --- |
-| Published `host:container` | `host` as written | All addresses, or `127.0.0.1` when the compose says `127.0.0.1:host:container` |
+| Published `host:container` | `host` as written when it is usable, otherwise assigned (see Conflicts) | All addresses, or `127.0.0.1` when the compose says `127.0.0.1:host:container` |
 | Published container port only (`"3000"`) | Assigned by Homedroid | All addresses |
 | Internal: exposed by the image or listed in `expose:`, not published | Assigned by Homedroid | Loopback only |
 
 - Assigned ports come from a fixed range below 32768, are chosen at the first save, avoid every
   taken port, and are stored in `ports`. They never change while the guest port stays.
 - Internal ports bound loopback-only bring compose's "not published means not reachable from
-  outside" closer: a database without `ports:` is not exposed to the LAN. Loopback is shared
-  with other apps on the phone, so the database adaptations keep their passwords.
-- Published host ports below 1024 are refused on their line (Android does not allow them),
-  suggesting e.g. `8080:80`. A container port below 1024 is fine: the map rewrites it before the
-  kernel sees it.
+  outside" closer: a database without `ports:` is not exposed to the LAN.
+- tailscaled would still forward tailnet connections to them (see Constraints). The patched
+  tailscaled gets a second setting beside `TS_LOCAL_PORT_MAP` that refuses tailnet connections
+  to a port range; it is set to the fixed range internal ports are assigned from. The value
+  never changes, so the tailscaled `Spec` does not change when compose modules come and go.
+  Published ports stay reachable over the tailnet, like every other module.
+- Loopback is still shared with other apps on the phone; the database adaptations keep their
+  passwords, and the report warns when a known cache image (Redis, Valkey) runs without one.
+- A container port below 1024 is fine: the map rewrites it before the kernel sees it. A host
+  port below 1024 cannot be bound on Android and is treated as taken (see Conflicts).
 - Port ranges (`8000-8003:8000-8003`) are supported up to 16 ports. A container port published
   twice with different protocols on different host ports is refused.
-- Two services of one module exposing the same guest port are refused (one map per module).
+- A guest port is mapped once per module. Services that share an image inherit the same
+  exposed ports (an app and its worker); that is not a clash, and only the process that
+  actually binds the port gets it. Two services that publish the same container port to
+  different host ports are refused, since one map cannot send one guest port to two real ports.
 - A port a process binds without declaring it is not mapped; it binds as today and may clash.
   The guide says to add it under `expose:`.
 
-**Conflicts.** At save, every real port (published and assigned) is checked against: built-in
-UI ports, built-in internal ports, deployments, other custom and compose modules (their real
-ports), Homedroid's own ports, and a bind probe unless the module itself runs. A taken
-published port is refused on its line, naming the owner (existing `port_taken` pattern).
-Because internal ports are remapped, Postgres on 5432 inside a compose module no longer
-conflicts with the built-in Immich's 5432.
+**Conflicts.** Chosen by the owner after the builder review: a published host port that cannot
+be used is replaced by a free one, and the report says so. A host port cannot be used when it
+is below 1024, or taken by: a built-in module's UI or internal port (installed or not),
+`Deploys.RESERVED_PORTS`, a deployment, another custom or compose module's real port,
+Homedroid's own ports, or, when the bind probe finds it in use, another app on the phone
+(probed unless the module itself runs).
 
-**Fallback.** If the port map cannot be made to work (see "To verify first"), published ports
-must be equal on both sides (`2283:2283`), internal ports are not remapped, and a port another
-module uses is refused on its line. The rest of the design is unaffected.
+- The replacement comes from the same fixed range as internal ports and is stored in `ports`,
+  so it never changes on its own, even if the wanted port later becomes free.
+- The report shows it on the port's line as a warning naming the owner, for example "2283 is
+  the port of the built-in Immich; this module uses 12283". The Open button, domains and the
+  card use the real port.
+- A user who wants a specific port writes it in the compose file. If that port is usable, it is
+  used exactly; editing the port re-evaluates only that port.
+- Internal ports are always remapped, so Postgres on 5432 inside a compose module never
+  conflicts with the built-in Immich's 5432.
+
+**Fallback.** If the port map cannot be made to work (see "To verify first"), nothing can be
+remapped: published ports must be equal on both sides (`2283:2283`), internal ports keep their
+own number, and a port that cannot be used is refused on its line instead of replaced. The
+rest of the design is unaffected.
 
 ### Known database images
 
@@ -403,14 +431,24 @@ service.
 
 - Status: `oci` compares each image's installed digest with its pin, offline. "Up to date" means
   the pinned digest is installed.
-- Check for newer: for pins that follow a floating tag, the existing explicit/due background
-  check also resolves the tag again (manifest only). If it now points elsewhere, the module
-  shows `outdated`; **Update** re-pins to the new digest and pulls. Updating counts as approval,
+- Which references are followed: every reference written with a tag (`latest`, `release`,
+  `v2`, `16`, `1.23.16` alike), as `docker compose pull` does. A tag that never moves simply
+  never shows an update. A reference written with a digest is never followed. A known database
+  image on `latest` gets a warning: a new major version cannot read the old data folder.
+- Check for newer: the existing explicit/due background check also resolves each followed tag
+  again (manifest only). If it now points elsewhere, the module shows `outdated`; **Update**
+  re-pins to the new digest and pulls. Updating counts as approval,
   as for other modules. This follows `AGENTS.md`'s driver rules: implemented as reusable driver
   logic in `AppUpdatesCore`/`AppUpdates` with JVM tests, never per app.
-- Editing: saving changed texts runs Check again. If any pin changed, saving starts the update
-  job (only changed images are pulled; `installApp` already skips matching ones); otherwise
-  `ServerService.reconcile` restarts only services whose `Spec` changed. Removing a service
+- Pins move only through **Update**, never through Check or Save. Check takes the stored pins as
+  input: a reference already pinned keeps its pin and needs no network, so editing an
+  environment value works offline and never pulls a new app version by surprise. Only a new or
+  changed reference is resolved, and Save stores the pin the user saw in the report (the client
+  sends the reviewed pins back; the server accepts them only for those references and reads
+  their ports and size by digest, which is content-addressed).
+- Editing: if a reference changed, saving starts the update job (only changed images are
+  pulled; `installApp` already skips matching ones); otherwise `ServerService.reconcile`
+  restarts only services whose `Spec` changed. Removing a service
   removes its image folder when no other service uses it; its data stays until Clear data or
   Delete.
 
@@ -480,7 +518,9 @@ Short emulator checks before the code that depends on them:
 1. **Port map.** The patched proot builds for all ABIs in CI; under Homedroid's seccomp mode
    and with `PROOT_NO_SECCOMP`, a server binding 80 and 5432 is reachable on the mapped real
    ports, a client in the same map reaches it by guest port, a process outside the map does
-   not, and loopback-only entries are not reachable from the LAN.
+   not, and loopback-only entries are not reachable from the LAN. With the tailscaled
+   setting, a port in the internal range is refused from the tailnet and a published one
+   is not.
 2. **Privilege drops.** Which of `setpriv`, `su-exec`, `gosu`, `s6-setuidgid`, `chpst` fail under
    proot `-0`; the `setpriv` shim lets Uptime Kuma start with its own entrypoint.
 3. **Databases.** Official `postgres`, `mariadb` and `valkey` images start with the adaptations,
@@ -493,7 +533,7 @@ Short emulator checks before the code that depends on them:
 1. The four checks above (the port map patch is the riskiest part).
 2. YAML subset, interpolation, translation and the report: pure code and tests.
 3. Storage, check and save API, catalog merge, new `ServiceDef` fields, hosts file, port map
-   wiring, shims, database adaptations.
+   wiring, the tailscaled range setting, shims, database adaptations.
 4. Dashboard Compose tab, report, edit, i18n, mock.
 5. Following floating tags.
 6. Docs and the acceptance run.
@@ -522,3 +562,17 @@ Short emulator checks before the code that depends on them:
 8. The `setpriv` shim also applies to single custom image modules.
 9. Compose modules are stored in `custom-apps.json` beside image modules.
 10. At most 8 services per module.
+
+Added after the builder review:
+
+11. Every tagged reference is followed for updates; digest references are not.
+12. Pins move only through Update; Check and Save reuse stored and reviewed pins, so edits work
+    offline.
+13. Internal ports are refused from the tailnet by a fixed-range setting in the patched
+    tailscaled.
+14. Ports inherited from a shared image are mapped once per module, not refused.
+
+Decided by the owner after the builder review:
+
+15. A published host port that cannot be used (taken, reserved or below 1024) is replaced by a
+    free one with a warning in the report, instead of being refused.
