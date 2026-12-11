@@ -282,12 +282,14 @@ object ComposeAppsCore {
      * and works offline. Any other reference takes the [requested] pin (the one the user saw in
      * the report) when its repository is the reference's, else what [resolve] gives for its tag,
      * and its image is read by that digest with [inspect]. When a check reads an image anyway, it
-     * also reads the kept pins by digest, so the total size and the warnings cover every image (a
-     * digest is content-addressed: nothing moves). [resolve] and [inspect] throw
-     * [Oci.InspectError]; a failure is a refusal ([inspectCode]) on the image line of the first
-     * service using the reference, which then has no pin unless it kept a stored one. Services
-     * [ComposeCore.project] refused an image for are skipped. Warns `big_image` for an image of
-     * [BIG_IMAGE] or more, and `init_entrypoint` for a service that starts the image's `/init`.
+     * also tries to read the kept pins by digest, for the total size and the warnings (a digest is
+     * content-addressed: nothing moves). That read is best effort: a kept pin whose image cannot
+     * be read (a pruned digest, a busy registry) gets no line, and the total falls back to the
+     * stored size, so an edit is never refused over an image it does not change. [resolve] and
+     * [inspect] throw [Oci.InspectError]; for any other reference a failure is a refusal
+     * ([inspectCode]) on the image line of the first service using it, and it gets no pin.
+     * Services [ComposeCore.project] refused an image for are skipped. Warns `big_image` for an
+     * image of [BIG_IMAGE] or more, and `init_entrypoint` for a service that starts the image's `/init`.
      */
     fun pinImages(
         project: ComposeCore.Project, stored: ComposeApp?, requested: Map<String, Pin>,
@@ -322,7 +324,8 @@ object ComposeAppsCore {
                 entrypoints[ref] = info.entrypoint
                 if (info.bytes >= BIG_IMAGE) lines += ComposeCore.Line(ComposeCore.LEVEL_WARN, "big_image", s.imageLine, s.name)
             } catch (e: Oci.InspectError) {
-                lines += ComposeCore.Line(ComposeCore.LEVEL_REFUSE, inspectCode(e.code), s.imageLine, s.name)
+                // A kept pin stays as stored, read or not: Check and Save never move it.
+                if (kept == null) lines += ComposeCore.Line(ComposeCore.LEVEL_REFUSE, inspectCode(e.code), s.imageLine, s.name)
             }
         }
         for (s in project.services) {

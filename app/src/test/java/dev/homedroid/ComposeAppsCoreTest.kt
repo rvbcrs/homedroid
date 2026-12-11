@@ -427,10 +427,26 @@ class ComposeAppsCoreTest {
         val services = JSONObject(r.json().toString()).getJSONArray("services")
         assertEquals(listOf("app", "db"), (0 until services.length()).map { services.getJSONObject(it).getString("name") })
         assertEquals(listOf("≈ 300 MB", "≈ 160 MB"), (0 until services.length()).map { services.getJSONObject(it).getString("size") })
-        // Offline, each image that could not be read is a line on its own service; the stored pin stays.
+        // A kept pin is read for the total only: a digest the publisher pruned, or a busy registry,
+        // is never a refusal. The pin and ports stay, and the total falls back to the stored size.
+        for (code in listOf("not_found", "try_later", "network")) {
+            val pruned = Registry(mapOf("postgres:17" to pg17), mapOf(pg17 to info(listOf(5432), mb = 160)), errors = mapOf(appPin to code))
+            val p = check(edited, pruned, stored = stored)
+            assertTrue("$code: ${p.lines}", p.ok)
+            assertTrue(code, p.lines.none { it.code.startsWith("inspect_") })
+            assertEquals(code, mapOf(appRef to stored.pins.getValue(appRef), "postgres:17" to Pin(pg17, true)), p.pins)
+            assertEquals(code, stored.imagePorts.getValue(appRef), p.imagePorts.getValue(appRef))
+            assertEquals(code, stored.ports, p.assigned)
+            assertEquals(code, stored.size, p.size)
+            val rows = JSONObject(p.json().toString()).getJSONArray("services")
+            assertTrue(code, rows.getJSONObject(0).isNull("size"))
+            assertEquals(code, "≈ 160 MB", rows.getJSONObject(1).getString("size"))
+        }
+        // Offline, only the new image that could not be read is a line; the stored pin stays.
         val offline = Registry(emptyMap(), emptyMap(), errors = mapOf("postgres:17" to "network", appPin to "network"))
         val o = check(edited, offline, stored = stored)
-        assertEquals(listOf(3 to "app", 6 to "db"), o.lines.filter { it.code == "inspect_network" }.map { it.line to it.service })
+        assertEquals(listOf(6 to "db"), o.lines.filter { it.level == ComposeCore.LEVEL_REFUSE }.map { it.line to it.service })
+        assertEquals("inspect_network", o.lines.single { it.level == ComposeCore.LEVEL_REFUSE }.code)
         assertEquals(mapOf(appRef to stored.pins.getValue(appRef)), o.pins)
     }
 
