@@ -630,11 +630,10 @@ Short emulator checks before the code that depends on them:
        - `trust`: no-password login works at both starts.
        - Tightening of an older folder: same code as the candidate, which logged
          `Homedroid: pg_hba.conf now requires a password on loopback`.
-     - Policy (owner decision, pending): provisional ruling — when the compose file sets
+     - Policy (decided by the owner on 2026-12-11): when the compose file sets
        POSTGRES_HOST_AUTH_METHOD=trust, the wrap keeps loopback trust (upstream files work
-       as-is), and the module report adds a warning that any app on the phone can then
-       connect without a password. If the owner vetoes, the wrap keeps md5/scram and only
-       the warning text changes.
+       as-is), and the module report adds the warning `db_trust` on that service: any app on
+       the phone can then connect without a password.
      - Without the mmap argument, initdb picks `sysv`, which works with `sysvipc`. `posix`
        fails at start (`could not open shared memory segment "/PostgreSQL.…": No such file or
        directory`, Android has no `/dev/shm`). Keep `dynamic_shared_memory_type=mmap`: it
@@ -692,7 +691,7 @@ Short emulator checks before the code that depends on them:
    # initdb's default pg_hba.conf trusts every connection over 127.0.0.1 and ::1, and loopback is
    # not a trust boundary. A compose file that asks for trust (POSTGRES_HOST_AUTH_METHOD=trust) keeps
    # it, so any app on the phone can connect without a password; the module report warns about this
-   # (pending owner decision, see the policy line above). Otherwise a new data folder gets
+   # (owner decision 2026-12-11, see the policy line above). Otherwise a new data folder gets
    # scram-sha-256 on loopback from initdb, and one created before that is tightened in place where
    # a loopback line still says trust. md5 there accepts a password stored either way.
    d="${PGDATA:-/var/lib/postgresql/data}"

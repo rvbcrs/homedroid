@@ -1,0 +1,54 @@
+[
+  {
+    "family": "postgres",
+    "repos": [
+      "docker.io/library/postgres",
+      "docker.io/pgvector/pgvector",
+      "docker.io/postgis/postgis",
+      "ghcr.io/immich-app/postgres",
+      "docker.io/tensorchord/pgvecto-rs"
+    ],
+    "sysvipc": true,
+    "args": [
+      "-c",
+      "dynamic_shared_memory_type=mmap"
+    ],
+    "wrap": [
+      "/bin/sh",
+      "-ec",
+      "# initdb's default pg_hba.conf trusts every connection over 127.0.0.1 and ::1, and loopback is\n# not a trust boundary. A compose file that asks for trust (POSTGRES_HOST_AUTH_METHOD=trust) keeps\n# it, so any app on the phone can connect without a password; the module report warns about this\n# (owner decision 2026-12-11, see the policy line above). Otherwise a new data folder gets\n# scram-sha-256 on loopback from initdb, and one created before that is tightened in place where\n# a loopback line still says trust. md5 there accepts a password stored either way.\nd=\"${PGDATA:-/var/lib/postgresql/data}\"\nh=\"$d/pg_hba.conf\"\nif [ \"${POSTGRES_HOST_AUTH_METHOD:-}\" != trust ]; then\n  if [ -f \"$h\" ] && grep -Eq '^host[[:space:]].*(127[.]0[.]0[.]1/32|::1/128)[[:space:]]+trust' \"$h\"; then\n    sed -E 's,^(host[[:space:]].*(127[.]0[.]0[.]1/32|::1/128)[[:space:]]+)trust,\\1md5,' \"$h\" > \"$h.homedroid\" &&\n      cat \"$h.homedroid\" > \"$h\"\n    rm -f \"$h.homedroid\"\n    echo 'Homedroid: pg_hba.conf now requires a password on loopback'\n  fi\n  if [ ! -s \"$d/PG_VERSION\" ] && [ -n \"${POSTGRES_PASSWORD:-}${POSTGRES_PASSWORD_FILE:-}\" ]; then\n    case \" ${POSTGRES_INITDB_ARGS:-} \" in\n      *\" --auth-host\"*|*\" --auth=\"*|*\" --auth \"*|*\" -A\"*) ;;\n      *) export POSTGRES_INITDB_ARGS=\"--auth-host=scram-sha-256 ${POSTGRES_INITDB_ARGS:-}\" ;;\n    esac\n  fi\nfi\nexec \"$@\"",
+      "sh"
+    ],
+    "cache": false
+  },
+  {
+    "family": "mariadb",
+    "repos": [
+      "docker.io/library/mariadb",
+      "docker.io/library/mysql"
+    ],
+    "sysvipc": false,
+    "args": [
+      "--innodb-use-native-aio=0",
+      "--skip-name-resolve"
+    ],
+    "wrap": [
+      "/bin/sh",
+      "-ec",
+      "# MariaDB's first start runs DROP USER root@<hostname> to tidy up. Android's hostname is\n# localhost, so that drops root@localhost and the next statement fails with ERROR 1133. Run a\n# copy of the image's entrypoint that skips the drop when the host is localhost.\ncase \"$1\" in\ndocker-entrypoint.sh|/usr/local/bin/docker-entrypoint.sh)\n  e=/tmp/homedroid-mariadb-entrypoint.sh\n  sed \"s/@@hostname,/IF(@@hostname='localhost','',@@hostname),/\" /usr/local/bin/docker-entrypoint.sh > \"$e\"\n  chmod 755 \"$e\"\n  shift\n  set -- \"$e\" \"$@\"\n  ;;\nesac\nexec \"$@\"",
+      "sh"
+    ],
+    "cache": false
+  },
+  {
+    "family": "redis",
+    "repos": [
+      "docker.io/library/redis",
+      "docker.io/valkey/valkey"
+    ],
+    "sysvipc": false,
+    "args": [],
+    "wrap": [],
+    "cache": true
+  }
+]

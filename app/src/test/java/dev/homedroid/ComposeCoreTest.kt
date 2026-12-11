@@ -1,17 +1,22 @@
 package dev.homedroid
 
 import dev.homedroid.ComposeCore.Bind
+import dev.homedroid.ComposeCore.Line
 import dev.homedroid.ComposeCore.LEVEL_INFO
 import dev.homedroid.ComposeCore.LEVEL_REFUSE
 import dev.homedroid.ComposeCore.LEVEL_WARN
 import dev.homedroid.ComposeCore.Port
 import dev.homedroid.ComposeCore.ok
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class ComposeCoreTest {
     /** Every Line.code this instance produced, for codesComplete. */
@@ -49,6 +54,41 @@ class ComposeCoreTest {
             assertTrue("guest ${b.guest}", b.guest.startsWith("/") && b.guest != "/")
         }
     }
+
+    private val adaptations: List<ComposeCore.Adaptation> by lazy {
+        val file = listOf(File("src/main/assets/compose-adaptations.json"), File("app/src/main/assets/compose-adaptations.json"))
+            .first(File::isFile)
+        ComposeCore.parseAdaptations(file.readText())
+    }
+
+    private fun assign(
+        p: ComposeCore.Project, imagePorts: Map<String, List<Int>> = emptyMap(),
+        stored: Map<Int, PortAssignment> = emptyMap(), taken: Map<Int, String> = emptyMap(),
+        inUse: (Int) -> Boolean = { false },
+    ): ComposeCore.Assigned =
+        ComposeCore.assignPorts(p, imagePorts, stored, taken, inUse).also { a -> a.lines.forEach { seen += it.code } }
+
+    private fun adaptLines(p: ComposeCore.Project): List<Line> =
+        ComposeCore.adaptationLines(p, adaptations).also { l -> l.forEach { seen += it.code } }
+
+    /** Pins as the API stores them: the repository as written, with the written digest or a made-up one. */
+    private fun pinsFor(p: ComposeCore.Project): Map<String, Pin> =
+        p.services.map { it.image }.distinct().withIndex().associate { (i, ref) ->
+            val name = ref.substringBefore('@')
+            val repo = if (name.lastIndexOf(':') > name.lastIndexOf('/')) name.substringBeforeLast(':') else name
+            val digest = if ('@' in ref) ref.substringAfter('@') else "sha256:" + "%064x".format(i + 10)
+            ref to Pin("$repo@$digest", ComposeCore.followed(ref))
+        }
+
+    private fun composeApp(p: ComposeCore.Project, imagePorts: Map<String, List<Int>> = emptyMap(), uiPort: Int? = null) =
+        ComposeApp("custom-test", "Test", "", emptyMap(), pinsFor(p), imagePorts, assign(p, imagePorts).ports, uiPort, "≈ 1 MB")
+
+    private fun translate(p: ComposeCore.Project, imagePorts: Map<String, List<Int>> = emptyMap()): JSONObject =
+        ComposeCore.toAppDefJson(composeApp(p, imagePorts), p, adaptations)
+
+    private fun JSONObject.services(): List<JSONObject> = getJSONArray("services").let { a -> (0 until a.length()).map(a::getJSONObject) }
+    private fun JSONObject.service(name: String): JSONObject = services().single { it.getString("name") == name }
+    private fun JSONArray.strings(): List<String> = (0 until length()).map(::getString)
 
     // ---- fixtures ----
 
@@ -469,6 +509,351 @@ class ComposeCoreTest {
             for (end in text.indices) if (text[end] == '\n' || end % 3 == 0) project(text.substring(0, end), mapOf(".env" to env), "arm64")
         }
         for (end in env.indices) project(resource("immich/compose.yaml"), mapOf(".env" to env.substring(0, end)), "arm64")
+    }
+
+    // ---- port assignment ----
+
+    @Test fun assignPublishedFree() {
+        val a = assign(web("ports: [\"8000:80\"]"), mapOf("nginx:1" to listOf(80)))
+        assertEquals(mapOf(80 to PortAssignment(8000, 8000)), a.ports)
+        assertTrue(a.lines.toString(), a.lines.isEmpty())
+    }
+
+    @Test fun assignReplacedWithOwner() {
+        val a = assign(web("ports: [\"2283:2283\"]"), taken = mapOf(2283 to "Immich"))
+        assertEquals(mapOf(2283 to PortAssignment(21000, 2283)), a.ports)
+        assertEquals(
+            listOf(Line(LEVEL_WARN, "port_replaced", 4, "web", mapOf("wanted" to "2283", "real" to "21000", "owner" to "Immich"))),
+            a.lines,
+        )
+    }
+
+    @Test fun assignLowAndProbe() {
+        // A port below 1024 is never probed: Android refuses the bind anyway.
+        val probes = ArrayList<Int>()
+        assign(web("ports: [\"80:80\"]"), inUse = { probes += it; false }).let {
+            assertEquals(PortAssignment(21000, 80), it.ports[80])
+            assertEquals(mapOf("wanted" to "80", "real" to "21000", "owner" to ComposeCore.OWNER_LOW), it.lines.single().params)
+            assertEquals(listOf(21000), probes)
+        }
+        assign(web("ports: [\"8000:80\"]"), inUse = { it == 8000 }).let {
+            assertEquals(PortAssignment(21000, 8000), it.ports[80])
+            assertEquals(mapOf("wanted" to "8000", "real" to "21000", "owner" to CustomAppsCore.OWNER_PHONE), it.lines.single().params)
+        }
+        // A replacement skips taken and probed ports of its range.
+        assign(web("ports: [\"8000:80\"]"), taken = mapOf(8000 to "A", 21000 to "B"), inUse = { it == 21001 }).let {
+            assertEquals(PortAssignment(21002, 8000), it.ports[80])
+            assertEquals("A", it.lines.single().params["owner"])
+        }
+    }
+
+    @Test fun assignKeepsStored() {
+        val p = web("ports: [\"8000:80\"]")
+        assign(p, stored = mapOf(80 to PortAssignment(21003, 8000))).let {
+            assertEquals(mapOf(80 to PortAssignment(21003, 8000)), it.ports)
+            assertTrue(it.lines.isEmpty())
+        }
+        assign(p, stored = mapOf(80 to PortAssignment(8000, 8000)), taken = mapOf(8000 to "Other")).let {
+            assertEquals(mapOf(80 to PortAssignment(8000, 8000)), it.ports)
+            assertTrue(it.lines.isEmpty())
+        }
+        // A changed host port is evaluated again; a port no longer in the file is dropped.
+        assign(p, stored = mapOf(80 to PortAssignment(21003, 9000), 81 to PortAssignment(21004, null))).let {
+            assertEquals(mapOf(80 to PortAssignment(8000, 8000)), it.ports)
+        }
+        // Without a host port, and for internal ports, the stored real port stays.
+        assign(web("ports: [\"80\"]\nexpose: [9000]"), stored = mapOf(80 to PortAssignment(21007, null), 9000 to PortAssignment(20005, null))).let {
+            assertEquals(mapOf(80 to PortAssignment(21007, null), 9000 to PortAssignment(20005, null)), it.ports)
+        }
+        // A stored real port from the other range is not kept: internal ports stay refused from the tailnet.
+        assign(web("expose: [9000]"), stored = mapOf(9000 to PortAssignment(21007, null))).let {
+            assertEquals(mapOf(9000 to PortAssignment(20000, null)), it.ports)
+        }
+        assign(web("ports: [\"80\"]"), stored = mapOf(80 to PortAssignment(20005, null))).let {
+            assertEquals(mapOf(80 to PortAssignment(21000, null)), it.ports)
+        }
+        // New ports never take a real port the module already uses.
+        assign(web("ports: [\"80\", \"21000:81\"]\nexpose: [9000]"), stored = mapOf(9000 to PortAssignment(20000, null))).let {
+            assertEquals(mapOf(80 to PortAssignment(21001, null), 81 to PortAssignment(21000, 21000), 9000 to PortAssignment(20000, null)), it.ports)
+            assertTrue(it.lines.isEmpty())
+        }
+    }
+
+    @Test fun assignInternal() {
+        val p = project("services:\n  db:\n    image: postgres:16\n")
+        val a = assign(p, mapOf("postgres:16" to listOf(5432)))
+        assertEquals(mapOf(5432 to PortAssignment(20000, null)), a.ports)
+        assertTrue(a.lines.isEmpty())
+        val o = ComposeCore.toAppDefJson(composeApp(p, mapOf("postgres:16" to listOf(5432))), p, adaptations)
+        assertEquals("[[5432,20000,true]]", o.service("db").getJSONArray("portMap").toString())
+        // The same image port in two services is one entry; expose adds its own.
+        val two = project("services:\n  a:\n    image: postgres:16\n    expose: [\"8080\"]\n  b:\n    image: postgres:16\n")
+        assertEquals(
+            mapOf(5432 to PortAssignment(20000, null), 8080 to PortAssignment(20001, null)),
+            assign(two, mapOf("postgres:16" to listOf(5432))).ports,
+        )
+        // A published port is not internal, even when the image exposes it too; loopback follows the compose file.
+        val pub = web("ports: [\"127.0.0.1:8080:80\"]")
+        assertEquals("[[80,8080,true],[443,20000,true]]",
+            translate(pub, mapOf("nginx:1" to listOf(80, 443))).service("web").getJSONArray("portMap").toString())
+    }
+
+    @Test fun exhausted() {
+        val p = project("services:\n  db:\n    image: postgres:16\n")
+        val a = assign(p, mapOf("postgres:16" to listOf(5432)), taken = ComposeCore.INTERNAL_RANGE.associateWith { "x" })
+        assertEquals(listOf(Line(LEVEL_REFUSE, "ports_exhausted", 2, "db", mapOf("port" to "5432"))), a.lines)
+        assertTrue(a.ports.isEmpty())
+        // The replacement range runs out the same way.
+        val b = assign(web("ports: [\"80\"]"), inUse = { it in ComposeCore.REPLACEMENT_RANGE })
+        assertEquals("ports_exhausted", b.lines.single().code)
+        // proot's map holds at most PortMapCore.MAX_ENTRIES ports.
+        val many = web("expose: [\"9000-9015\", \"9100-9115\", \"9200-9215\", \"9300-9315\", \"9400\"]")
+        assign(many).let {
+            assertEquals(PortMapCore.MAX_ENTRIES, it.ports.size)
+            assertEquals(listOf(Line(LEVEL_REFUSE, "ports_exhausted", 2, "web", mapOf("port" to "9400"))), it.lines)
+        }
+    }
+
+    // ---- translation ----
+
+    @Test fun translationImmich() {
+        // A worker sharing the server's image, as Romm's services do.
+        val compose = resource("immich/compose.yaml").replace(
+            "\n  redis:\n",
+            "\n  immich-worker:\n    image: ghcr.io/immich-app/immich-server:\${IMMICH_VERSION:-release}\n" +
+                "    depends_on: [immich-server]\n\n  redis:\n",
+        )
+        val p = project(compose, mapOf(".env" to resource("immich/env")), "arm64")
+        assertTrue(p.lines.toString(), p.ok)
+        val server = "ghcr.io/immich-app/immich-server:release"
+        val ml = "ghcr.io/immich-app/immich-machine-learning:release"
+        val imagePorts = mapOf(
+            server to listOf(2283), ml to listOf(3003),
+            p.svc("redis").image to listOf(6379), p.svc("database").image to listOf(5432),
+        )
+        val app = composeApp(p, imagePorts, uiPort = 2283)
+        val o = ComposeCore.toAppDefJson(app, p, adaptations)
+
+        assertEquals("custom-test", o.getString("id"))
+        assertEquals("Test", o.getString("name"))
+        assertEquals("", o.getString("description"))
+        assertEquals(2283, o.getInt("port"))
+        assertTrue(o.getBoolean("openable"))
+        assertEquals("≈ 1 MB", o.getString("size"))
+        assertEquals(0, o.getJSONArray("arches").length())
+        assertTrue(o.getBoolean("custom"))
+        assertTrue(o.getBoolean("compose"))
+        assertEquals("files", o.getString("filesDir"))
+        assertEquals("true", o.getString("install"))
+        assertEquals("true", o.getString("uninstall"))
+        assertEquals(0, o.getJSONArray("data").length())
+        assertEquals(0, o.getJSONArray("run").length())
+        assertEquals(ComposeCore.hostsFile(p), o.getString("hosts"))
+
+        // Two services, one image: one key, named after the first service using it.
+        val images = o.getJSONObject("images")
+        assertEquals(setOf("immich-machine-learning", "redis", "database", "immich-server"), images.keys().asSequence().toSet())
+        assertEquals(app.pins.getValue(server).digest, images.getString("immich-server"))
+        assertEquals("docker.io/valkey/valkey@sha256:" + "1".repeat(64), images.getString("redis"))
+        assertEquals(listOf("immich-machine-learning", "redis", "database", "immich-server", "immich-worker"), o.services().map { it.getString("name") })
+        assertEquals("immich-server", o.service("immich-worker").getString("image"))
+
+        o.service("immich-server").let { s ->
+            assertFalse(s.has("cmd"))
+            assertFalse(s.has("run"))
+            assertFalse(s.has("workdir"))
+            assertFalse(s.getBoolean("sysvipc"))
+            assertEquals(emptyList<String>(), s.getJSONArray("args").strings())
+            assertEquals(emptyList<String>(), s.getJSONArray("wrap").strings())
+            assertEquals("[[\"@data/files/library\",\"/data\"]]", s.getJSONArray("binds").toString())
+        }
+        val pg = adaptations.single { it.family == "postgres" }
+        o.service("database").let { s ->
+            assertTrue(s.getBoolean("sysvipc"))
+            assertEquals(listOf("-c", "dynamic_shared_memory_type=mmap"), s.getJSONArray("args").strings())
+            assertEquals(pg.wrap, s.getJSONArray("wrap").strings())
+            assertEquals("postgres", s.getJSONObject("env").getString("POSTGRES_PASSWORD"))
+        }
+        o.service("redis").let { s ->
+            assertFalse(s.getBoolean("sysvipc"))
+            assertEquals(emptyList<String>(), s.getJSONArray("wrap").strings())
+        }
+
+        val portMaps = o.services().map { it.getJSONArray("portMap").toString() }.toSet()
+        assertEquals(setOf("[[2283,2283,false],[3003,20000,true],[5432,20001,true],[6379,20002,true]]"), portMaps)
+
+        val hosts = o.getString("hosts").lines()
+        assertTrue(hosts.toString(), hosts.any { l -> l.split(' ').let { it[0] == "127.0.0.1" && "database" in it && "immich_postgres" in it } })
+
+        val update = o.getJSONObject("update")
+        assertEquals("oci", update.getString("kind"))
+        val follow = update.getJSONObject("follow")
+        assertEquals(mapOf("immich-machine-learning" to ml, "immich-server" to server),
+            follow.keys().asSequence().associateWith(follow::getString))
+
+        for (s in o.services()) {
+            val binds = s.getJSONArray("binds")
+            for (i in 0 until binds.length()) {
+                val host = binds.getJSONArray(i).getString(0)
+                assertTrue(host, host.startsWith("@data/"))
+            }
+        }
+        // Valkey runs without a password; the database is pinned, so no db_latest.
+        assertEquals(listOf(Line(LEVEL_WARN, "cache_no_password", p.svc("redis").line, "redis")), adaptLines(p))
+    }
+
+    @Test fun commandsInTranslation() {
+        val p = project(
+            "services:\n  a:\n    image: x:1\n    entrypoint: [\"/bin/sh\", \"-c\"]\n    command: \"echo hi\"\n    working_dir: /srv\n" +
+                "  b:\n    image: x:1\n    command: npm start\n  c:\n    image: x:1\n    entrypoint: /init\n" +
+                "  d:\n    image: x:1\n    volumes: [\".:/app\"]\n",
+        )
+        assertTrue(p.lines.toString(), p.ok)
+        val o = translate(p)
+        assertEquals(listOf("/bin/sh", "-c", "echo", "hi"), o.service("a").getJSONArray("run").strings())
+        assertFalse(o.service("a").has("cmd"))
+        assertEquals("/srv", o.service("a").getString("workdir"))
+        assertEquals(listOf("npm", "start"), o.service("b").getJSONArray("cmd").strings())
+        assertFalse(o.service("b").has("run"))
+        assertEquals(listOf("/init"), o.service("c").getJSONArray("run").strings())
+        // The project folder itself is a valid bind source.
+        assertEquals("[[\"@data/files\",\"/app\"]]", o.service("d").getJSONArray("binds").toString())
+        // No published port: no Open button, an empty map.
+        assertEquals(0, o.getInt("port"))
+        assertFalse(o.getBoolean("openable"))
+        assertEquals("[]", o.service("a").getJSONArray("portMap").toString())
+        assertEquals(setOf("a"), o.getJSONObject("images").keys().asSequence().toSet())
+        assertEquals(listOf("a", "a", "a", "a"), o.services().map { it.getString("image") })
+        assertEquals("x:1", o.getJSONObject("update").getJSONObject("follow").getString("a"))
+        // A stored module without a pin or a real port it needs is not translated.
+        val app = composeApp(p)
+        for (broken in listOf(app.copy(pins = emptyMap()), app.copy(uiPort = 80))) {
+            assertThrows(IllegalArgumentException::class.java) { ComposeCore.toAppDefJson(broken, p, adaptations) }
+        }
+    }
+
+    @Test fun entrypointOverrideSkipsAdaptation() {
+        val p = project("services:\n  db:\n    image: postgres:16\n    entrypoint: [docker-entrypoint.sh]\n    command: [postgres]\n")
+        assertEquals(listOf(Line(LEVEL_WARN, "adapt_skipped", 2, "db")), adaptLines(p))
+        assertNull(ComposeCore.adaptationFor(p.svc("db"), adaptations))
+        translate(p).service("db").let { s ->
+            assertFalse(s.getBoolean("sysvipc"))
+            assertEquals(emptyList<String>(), s.getJSONArray("args").strings())
+            assertEquals(emptyList<String>(), s.getJSONArray("wrap").strings())
+            assertEquals(listOf("docker-entrypoint.sh", "postgres"), s.getJSONArray("run").strings())
+        }
+        // A command alone keeps the adaptation; its args follow the command.
+        val q = project("services:\n  db:\n    image: docker.io/library/postgres:16\n    command: [postgres, -c, max_connections=50]\n")
+        assertTrue(adaptLines(q).isEmpty())
+        assertEquals("postgres", ComposeCore.adaptationFor(q.svc("db"), adaptations)?.family)
+        translate(q).service("db").let { s ->
+            assertTrue(s.getBoolean("sysvipc"))
+            assertEquals(listOf("postgres", "-c", "max_connections=50"), s.getJSONArray("cmd").strings())
+            assertEquals(listOf("-c", "dynamic_shared_memory_type=mmap"), s.getJSONArray("args").strings())
+        }
+        // Other images run as they are.
+        assertNull(ComposeCore.adaptationFor(project("services:\n  web:\n    image: nginx:1\n").svc("web"), adaptations))
+        assertNull(ComposeCore.adaptationFor(project("services:\n  db:\n    image: example.org/postgres:16\n").svc("db"), adaptations))
+        assertEquals("mariadb", ComposeCore.adaptationFor(project("services:\n  db:\n    image: mysql:8\n").svc("db"), adaptations)?.family)
+        assertEquals("postgres", ComposeCore.adaptationFor(
+            project("services:\n  db:\n    image: pgvector/pgvector:pg16@sha256:${"a".repeat(64)}\n").svc("db"), adaptations)?.family)
+    }
+
+    @Test fun cacheWithoutPassword() {
+        val p = project("services:\n  cache:\n    image: redis:7\n")
+        assertEquals(listOf(Line(LEVEL_WARN, "cache_no_password", 2, "cache")), adaptLines(p))
+        assertTrue(adaptLines(project("services:\n  cache:\n    image: redis:7\n    command: redis-server --requirepass s3cret\n")).isEmpty())
+        assertTrue(adaptLines(project("services:\n  cache:\n    image: valkey/valkey:8\n    environment:\n      VALKEY_PASSWORD: x\n")).isEmpty())
+        assertTrue(adaptLines(project("services:\n  cache:\n    image: redis:7\n    environment:\n      redis_password: x\n")).isEmpty())
+        // Not a cache: no line.
+        assertTrue(adaptLines(project("services:\n  db:\n    image: mariadb:11\n")).isEmpty())
+    }
+
+    @Test fun dbOnLatest() {
+        for (image in listOf("postgres", "postgres:latest", "docker.io/library/mariadb")) {
+            val p = project("services:\n  db:\n    image: $image\n")
+            assertEquals(image, listOf(Line(LEVEL_WARN, "db_latest", 2, "db")), adaptLines(p))
+        }
+        for (image in listOf("postgres:16", "postgres:latest@sha256:${"b".repeat(64)}")) {
+            assertTrue(image, adaptLines(project("services:\n  db:\n    image: $image\n")).isEmpty())
+        }
+    }
+
+    @Test fun postgresTrustWarns() {
+        val trust = "services:\n  db:\n    image: postgres:16\n    environment:\n      POSTGRES_HOST_AUTH_METHOD: trust\n"
+        assertEquals(listOf(Line(LEVEL_WARN, "db_trust", 2, "db")), adaptLines(project(trust)))
+        assertTrue(adaptLines(project(trust.replace("trust\n", "scram-sha-256\n"))).isEmpty())
+        // The wrap keeps trust, so the warning holds; without the adaptation only adapt_skipped is reported.
+        assertTrue(adaptations.single { it.family == "postgres" }.wrap[2].contains("\"\${POSTGRES_HOST_AUTH_METHOD:-}\" != trust"))
+        assertEquals(listOf("adapt_skipped"), adaptLines(project(trust + "    entrypoint: [docker-entrypoint.sh]\n")).map { it.code })
+        // Only the PostgreSQL family reads that variable.
+        assertTrue(adaptLines(project("services:\n  db:\n    image: mariadb:11\n    environment:\n      POSTGRES_HOST_AUTH_METHOD: trust\n")).isEmpty())
+    }
+
+    @Test fun extraHosts() {
+        val p = web("extra_hosts:\n  - \"host.docker.internal:host-gateway\"\n  - \"nas=192.168.1.5\"\ncontainer_name: site")
+        val lines = ComposeCore.hostsFile(p).lines()
+        assertTrue(lines.toString(), "127.0.0.1 host.docker.internal" in lines)
+        assertTrue(lines.toString(), "192.168.1.5 nas" in lines)
+        assertTrue(lines.toString(), "127.0.0.1 localhost" in lines)
+        assertTrue(lines.toString(), "::1 localhost" in lines)
+        assertTrue(lines.toString(), "127.0.0.1 web site" in lines)
+        assertTrue(lines.toString(), "::1 web site" in lines)
+        assertTrue(ComposeCore.hostsFile(p).endsWith("\n"))
+        // Long alias lists are split, so musl's 512-byte line buffer reads every name.
+        val names = (1..8).map { "s$it-" + "x".repeat(60) }
+        val big = project("services:\n" + names.joinToString("") { "  $it:\n    image: x:1\n    hostname: h$it\n" })
+        val hostLines = ComposeCore.hostsFile(big).lines().filter { it.isNotEmpty() }
+        assertTrue(hostLines.all { it.length < 512 })
+        for (ip in listOf("127.0.0.1", "::1")) {
+            assertEquals(big.aliases, hostLines.filter { it.startsWith("$ip ") }.flatMap { it.split(' ').drop(1) }.toSet() - "localhost")
+        }
+    }
+
+    @Test fun adaptationsAssetParses() {
+        assertEquals(listOf("postgres", "mariadb", "redis"), adaptations.map { it.family })
+        for (a in adaptations) for (repo in a.repos) {
+            assertEquals(repo, ComposeCore.repository(repo))
+            assertTrue(repo, '.' in repo.substringBefore('/') && repo.count { it == '/' } >= 2)
+        }
+        val pg = adaptations[0]
+        assertTrue(pg.sysvipc)
+        assertEquals(listOf("-c", "dynamic_shared_memory_type=mmap"), pg.args)
+        assertEquals(listOf("/bin/sh", "-ec"), pg.wrap.take(2))
+        assertEquals("sh", pg.wrap[3])
+        assertTrue(pg.wrap[2].trimEnd().endsWith("exec \"\$@\""))
+        assertTrue("docker.io/tensorchord/pgvecto-rs" in pg.repos)
+        val maria = adaptations[1]
+        assertFalse(maria.sysvipc)
+        assertEquals(listOf("--innodb-use-native-aio=0", "--skip-name-resolve"), maria.args)
+        assertEquals(4, maria.wrap.size)
+        assertTrue(maria.wrap[2].contains("IF(@@hostname='localhost','',@@hostname)"))
+        val redis = adaptations[2]
+        assertTrue(redis.cache)
+        assertTrue(redis.args.isEmpty() && redis.wrap.isEmpty() && !redis.sysvipc)
+        assertEquals(listOf("docker.io/library/redis", "docker.io/valkey/valkey"), redis.repos)
+        assertEquals(listOf("docker.io/library/postgres", "docker.io/library/redis", "ghcr.io/x/y", "localhost:5000/a"),
+            listOf("postgres:16", "docker.io/redis@sha256:${"c".repeat(64)}", "ghcr.io/x/y:1", "localhost:5000/a").map(ComposeCore::repository))
+    }
+
+    @Test fun sizeLabels() {
+        assertEquals("≈ 520 MB", ComposeCore.sizeLabel(545259520))
+        assertEquals("≈ 1.9 GB", ComposeCore.sizeLabel(2040109466))
+        assertEquals("≈ 1 MB", ComposeCore.sizeLabel(0))
+        assertEquals("≈ 1023 MB", ComposeCore.sizeLabel((1L shl 30) - 1))
+        assertEquals("≈ 1.0 GB", ComposeCore.sizeLabel(1L shl 30))
+    }
+
+    @Test fun staleDirs() {
+        assertEquals(
+            listOf("custom-imm-old"),
+            ComposeCore.staleImageDirs("custom-imm", setOf("server", "database"), listOf("custom-imm-server", "custom-imm-old", "custom-other-x")),
+        )
+        // A partial pull belongs to its key.
+        assertEquals(
+            listOf("custom-imm-gone.partial"),
+            ComposeCore.staleImageDirs("custom-imm", setOf("server"), listOf("custom-imm-server.partial", "custom-imm-gone.partial", "custom-immich-server")),
+        )
     }
 
     /** Runs every other test in this class, then checks that each code they produced is in CODES. */

@@ -1,8 +1,13 @@
 package dev.homedroid
 
+import org.json.JSONArray
+import org.json.JSONObject
+
 // Compose project model: a compose file and its env files become typed services in start order,
 // plus the report lines the dashboard shows (refuse blocks the install, warn and info do not).
-// Runs after YamlCore (parsing) and ComposeEnvCore (interpolation). No Android imports.
+// Runs after YamlCore (parsing) and ComposeEnvCore (interpolation). Then real ports are assigned,
+// known database images adapted, and a stored compose module is translated into the apps.json
+// shape Apps.parse reads. No Android imports.
 
 object ComposeCore {
     const val LEVEL_REFUSE = "refuse"
@@ -12,6 +17,13 @@ object ComposeCore {
     const val MAX_SERVICES = 8
     const val MAX_PORT_RANGE = 16
     private const val MAX_NAME = 63
+
+    /** Real ports of internal (unpublished) guest ports: bound to loopback, refused from the tailnet. */
+    val INTERNAL_RANGE = 20000..20999
+    /** Real ports of published guest ports without a usable host port: reachable like any module port. */
+    val REPLACEMENT_RANGE = 21000..21999
+    /** `port_replaced` owner of a host port below 1024, which Android does not let an app bind. */
+    const val OWNER_LOW = "low"
 
     /**
      * Every report code. Kept as one literal of string constants: the dashboard test reads it from
@@ -28,6 +40,7 @@ object ComposeCore {
         "build_ignored", "privileged", "cap_add", "devices", "sysctls", "security_opt", "network_none",
         "host_path_rerooted", "system_path_skipped", "replicas",
         "ignored_key", "localtime_skipped", "tmpfs_skipped", "readonly_ignored", "profile_skipped", "var_unset",
+        "ports_exhausted", "port_replaced", "adapt_skipped", "cache_no_password", "db_latest", "db_trust",
     )
 
     /** One report line. [line] is a compose line, or an env file line when params has `file`. */
@@ -731,4 +744,282 @@ object ComposeCore {
             return order.map { drafts[it].service }
         }
     }
+
+    // ---- ports ----
+
+    /** Real ports by guest port, sorted, and the `port_replaced` and `ports_exhausted` lines. */
+    class Assigned(val ports: Map<Int, PortAssignment>, val lines: List<Line>)
+
+    /** A guest port of a module: the first service declaring it, and its published entry, if any. */
+    private class Guest(val port: Int, val service: Service, val published: Port?)
+
+    /**
+     * Every guest port of [project], sorted: published container ports, then `expose` and the
+     * ports each service's image exposes ([imagePorts], keyed by written reference), once per module.
+     */
+    private fun guests(project: Project, imagePorts: Map<String, List<Int>>): List<Guest> {
+        val out = HashMap<Int, Guest>()
+        for (s in project.services) for (p in s.ports) out.putIfAbsent(p.guest, Guest(p.guest, s, p))
+        for (s in project.services) for (port in s.expose + imagePorts[s.image].orEmpty()) {
+            if (port in 1..65535) out.putIfAbsent(port, Guest(port, s, null))
+        }
+        return out.values.sortedBy { it.port }
+    }
+
+    /**
+     * Gives every guest port of [project] a real port. A [stored] real port stays while its guest
+     * port keeps its kind (the same host port as written; internal and published ports stay in
+     * their own range), so assignments never move on their own. A host port as written is used
+     * when it is 1024 or above, not [taken], not used by another guest port of this module, and
+     * not [inUse]; otherwise the lowest free port of [REPLACEMENT_RANGE] replaces it, with a
+     * `port_replaced` warning naming the owner (a [taken] name, a service of this module,
+     * [OWNER_LOW] or [CustomAppsCore.OWNER_PHONE]). Published ports without a host port get a
+     * free port of [REPLACEMENT_RANGE], internal ones of [INTERNAL_RANGE]. A guest port that gets
+     * none, or one past [PortMapCore.MAX_ENTRIES], is a `ports_exhausted` refusal {port}.
+     */
+    fun assignPorts(
+        project: Project, imagePorts: Map<String, List<Int>>, stored: Map<Int, PortAssignment>,
+        taken: Map<Int, String>, inUse: (Int) -> Boolean,
+    ): Assigned {
+        val lines = ArrayList<Line>()
+        fun exhausted(g: Guest) {
+            lines += Line(LEVEL_REFUSE, "ports_exhausted", g.published?.line ?: g.service.line, g.service.name,
+                mapOf("port" to g.port.toString()))
+        }
+        val all = guests(project, imagePorts)
+        val list = all.take(PortMapCore.MAX_ENTRIES)
+        all.getOrNull(PortMapCore.MAX_ENTRIES)?.let(::exhausted)
+
+        val out = HashMap<Int, PortAssignment>()
+        val owners = HashMap<Int, String>()   // real port → the service of this module that has it
+        fun put(g: Guest, real: Int, wanted: Int?) {
+            out[g.port] = PortAssignment(real, wanted)
+            owners[real] = g.service.name
+        }
+        val probed = HashMap<Int, Boolean>()   // inUse may be a bind probe: ask once per port
+        fun free(port: Int) = port !in taken && port !in owners && !probed.getOrPut(port) { inUse(port) }
+
+        // Stored ports first, so no new assignment takes one.
+        for (g in list) {
+            val s = stored[g.port] ?: continue
+            val wanted = g.published?.wanted
+            val keep = when {
+                g.published == null -> s.real in INTERNAL_RANGE
+                wanted != null -> s.wanted == wanted
+                else -> s.real !in INTERNAL_RANGE
+            }
+            if (keep && s.real !in owners) put(g, s.real, wanted)
+        }
+        // Then host ports as written, before anything is taken from the replacement range.
+        for (g in list) {
+            if (g.port in out) continue
+            val p = g.published ?: continue
+            val wanted = p.wanted ?: continue
+            if (wanted >= 1024 && free(wanted)) {
+                put(g, wanted, wanted)
+                continue
+            }
+            val owner = taken[wanted] ?: owners[wanted] ?: if (wanted < 1024) OWNER_LOW else CustomAppsCore.OWNER_PHONE
+            val real = REPLACEMENT_RANGE.firstOrNull(::free)
+            if (real == null) {
+                exhausted(g)
+                continue
+            }
+            put(g, real, wanted)
+            lines += Line(LEVEL_WARN, "port_replaced", p.line, g.service.name,
+                mapOf("wanted" to wanted.toString(), "real" to real.toString(), "owner" to owner))
+        }
+        for (g in list) {
+            if (g.port in out || g.published?.wanted != null) continue
+            val real = (if (g.published != null) REPLACEMENT_RANGE else INTERNAL_RANGE).firstOrNull(::free)
+            if (real == null) exhausted(g) else put(g, real, null)
+        }
+        val ports = LinkedHashMap<Int, PortAssignment>()
+        for (g in list) out[g.port]?.let { ports[g.port] = it }
+        return Assigned(ports, lines)
+    }
+
+    // ---- database adaptations ----
+
+    private const val FAMILY_POSTGRES = "postgres"
+    private const val POSTGRES_AUTH = "POSTGRES_HOST_AUTH_METHOD"
+
+    /**
+     * How a known image family runs under proot (the `compose-adaptations.json` asset). Applied to
+     * a service whose image repository is in [repos] (fully qualified, as [repository] gives it)
+     * and whose entrypoint the compose file leaves alone: [sysvipc] is set, [args] are appended
+     * to the command, and [wrap] runs in front of the image's entrypoint and command. [cache]
+     * marks a cache (Redis, Valkey) that gets a warning when it runs without a password.
+     */
+    class Adaptation(
+        val family: String, val repos: List<String>, val sysvipc: Boolean, val args: List<String>,
+        val wrap: List<String>, val cache: Boolean,
+    )
+
+    /** Reads the asset: a JSON array of objects with [Adaptation]'s fields. Throws on malformed input. */
+    fun parseAdaptations(json: String): List<Adaptation> {
+        fun strings(a: JSONArray?) = if (a == null) emptyList() else (0 until a.length()).map(a::getString)
+        val list = JSONArray(json)
+        return (0 until list.length()).map { i ->
+            val o = list.getJSONObject(i)
+            val family = o.getString("family")
+            val repos = strings(o.getJSONArray("repos"))
+            require(family.isNotEmpty() && repos.isNotEmpty()) { "adaptation $i: family and repos are required" }
+            Adaptation(family, repos, o.optBoolean("sysvipc"), strings(o.optJSONArray("args")),
+                strings(o.optJSONArray("wrap")), o.optBoolean("cache"))
+        }
+    }
+
+    /**
+     * The repository of an image reference with its registry, normalized the way [Oci] resolves
+     * it: `postgres:16` → `docker.io/library/postgres`, `ghcr.io/x/y:1` → `ghcr.io/x/y`.
+     */
+    internal fun repository(ref: String): String {
+        val name = ref.substringBefore('@')
+        val colon = name.lastIndexOf(':')
+        val repo = if (colon > name.lastIndexOf('/')) name.substring(0, colon) else name
+        val first = repo.substringBefore('/')
+        val registry = '/' in repo && ('.' in first || ':' in first || first == "localhost")
+        if (registry && first != "docker.io") return repo
+        val path = if (registry) repo.substringAfter('/') else repo
+        return "docker.io/" + if ('/' in path) path else "library/$path"
+    }
+
+    /** The tag of an image reference, or null when it has none. */
+    private fun tagOf(image: String): String? {
+        val name = image.substringBefore('@')
+        val colon = name.lastIndexOf(':')
+        return if (colon > name.lastIndexOf('/')) name.substring(colon + 1) else null
+    }
+
+    /** The family [service]'s image belongs to, whether or not the adaptation applies. */
+    private fun knownFamily(service: Service, adaptations: List<Adaptation>): Adaptation? {
+        val repo = repository(service.image)
+        return adaptations.firstOrNull { repo in it.repos }
+    }
+
+    /**
+     * The adaptation [service] gets, or null: its image is not a known one, or the compose file
+     * sets its entrypoint. The written repository is the pin's repository, so this matches either.
+     */
+    fun adaptationFor(service: Service, adaptations: List<Adaptation>): Adaptation? =
+        if (service.entrypoint != null) null else knownFamily(service, adaptations)
+
+    /**
+     * Warnings for services with a known image, on the service's line: `adapt_skipped` when the
+     * entrypoint is overridden; `cache_no_password` for a cache with neither `--requirepass` in its
+     * entrypoint or command nor an env key containing PASSWORD; `db_latest` when it follows
+     * `latest` or no tag (a new major version cannot read the old data folder); `db_trust` when
+     * the PostgreSQL adaptation keeps loopback trust because the compose file asks for it, so any
+     * app on the phone can connect without a password.
+     */
+    fun adaptationLines(project: Project, adaptations: List<Adaptation>): List<Line> {
+        val out = ArrayList<Line>()
+        for (s in project.services) {
+            val a = knownFamily(s, adaptations) ?: continue
+            fun warn(code: String) { out += Line(LEVEL_WARN, code, s.line, s.name) }
+            if (s.entrypoint != null) warn("adapt_skipped")
+            if (a.cache && (s.entrypoint.orEmpty() + s.command.orEmpty()).none { "--requirepass" in it } &&
+                s.env.keys.none { it.contains("PASSWORD", ignoreCase = true) }
+            ) warn("cache_no_password")
+            if (followed(s.image) && tagOf(s.image).let { it == null || it == "latest" }) warn("db_latest")
+            if (s.entrypoint == null && a.family == FAMILY_POSTGRES && s.env[POSTGRES_AUTH] == "trust") warn("db_trust")
+        }
+        return out
+    }
+
+    // ---- translation ----
+
+    /** Longest alias line in [hostsFile]; musl reads `/etc/hosts` through a 512-byte line buffer. */
+    private const val HOSTS_LINE = 255
+
+    /**
+     * The module's `/etc/hosts`: localhost, every alias of [project] on 127.0.0.1 and ::1 (split
+     * over several lines when long), then its `extra_hosts`.
+     */
+    fun hostsFile(project: Project): String {
+        val chunks = ArrayList<String>()
+        val chunk = StringBuilder()
+        for (alias in project.aliases) {
+            if (chunk.isNotEmpty() && "127.0.0.1".length + chunk.length + 1 + alias.length > HOSTS_LINE) {
+                chunks += chunk.toString()
+                chunk.setLength(0)
+            }
+            chunk.append(' ').append(alias)
+        }
+        if (chunk.isNotEmpty()) chunks += chunk.toString()
+        val out = StringBuilder("127.0.0.1 localhost\n::1 localhost\n")
+        for (ip in listOf("127.0.0.1", "::1")) for (c in chunks) out.append(ip).append(c).append('\n')
+        for ((host, ip) in project.extraHosts) out.append(ip).append(' ').append(host).append('\n')
+        return out.toString()
+    }
+
+    /**
+     * The apps.json shape of [app], whose texts gave [project]. One image key per written
+     * reference, named after the first service (in start order) that uses it; every service gets
+     * the same port map. Throws [IllegalArgumentException] when [app] has no pin for an image or
+     * no real port for a guest port of [project] or for its [ComposeApp.uiPort].
+     */
+    fun toAppDefJson(app: ComposeApp, project: Project, adaptations: List<Adaptation>): JSONObject {
+        val keys = HashMap<String, String>()   // written reference → image key
+        val images = JSONObject()
+        val follow = JSONObject()
+        for (s in project.services) if (s.image !in keys) {
+            val pin = requireNotNull(app.pins[s.image]) { "no pin for ${s.image}" }
+            keys[s.image] = s.name
+            images.put(s.name, pin.digest)
+            if (pin.follow) follow.put(s.name, s.image)
+        }
+        val portMap = guests(project, app.imagePorts).map { g ->
+            val real = requireNotNull(app.ports[g.port]) { "no real port for ${g.port}" }.real
+            listOf(g.port, real, g.published?.loopback ?: true)
+        }
+        val services = JSONArray()
+        for (s in project.services) {
+            val a = adaptationFor(s, adaptations)
+            services.put(JSONObject().apply {
+                put("name", s.name)
+                put("image", keys.getValue(s.image))
+                if (s.entrypoint != null) put("run", JSONArray(s.entrypoint + s.command.orEmpty()))
+                else if (s.command != null) put("cmd", JSONArray(s.command))
+                s.workdir?.let { put("workdir", it) }
+                put("env", JSONObject().also { e -> s.env.forEach { (k, v) -> e.put(k, v) } })
+                put("binds", JSONArray(s.binds.map { JSONArray(listOf(it.host, it.guest)) }))
+                put("sysvipc", a?.sysvipc ?: false)
+                put("args", JSONArray(a?.args.orEmpty()))
+                put("wrap", JSONArray(a?.wrap.orEmpty()))
+                put("portMap", JSONArray(portMap.map { JSONArray(it) }))
+            })
+        }
+        val port = app.uiPort?.let { requireNotNull(app.ports[it]) { "no real port for UI port $it" }.real }
+        return JSONObject().apply {
+            put("id", app.id); put("name", app.name); put("description", "")
+            put("port", port ?: 0)
+            put("openable", app.uiPort != null)
+            put("size", app.size)
+            put("arches", JSONArray())
+            put("custom", true); put("compose", true); put("filesDir", CustomAppsCore.FILES_DIR)
+            put("images", images)
+            put("install", "true"); put("uninstall", "true")
+            put("data", JSONArray()); put("run", JSONArray())
+            put("hosts", hostsFile(project))
+            put("services", services)
+            put("update", JSONObject().put("kind", "oci").put("follow", follow))
+        }
+    }
+
+    /** A compressed download size: "≈ 520 MB" below 1 GiB, "≈ 1.9 GB" from 1 GiB (rounded down, as [Oci] does). */
+    fun sizeLabel(bytes: Long): String {
+        if (bytes < 1L shl 30) return "≈ ${maxOf(1L, bytes shr 20)} MB"
+        val tenths = (bytes.toDouble() * 10 / (1L shl 30)).toLong()
+        return "≈ ${tenths / 10}.${tenths % 10} GB"
+    }
+
+    /**
+     * Names in [existing] (folders under `images/`) that hold an image of module [id] under a key
+     * not in [keys]: `<id>-<key>`, or its `.partial` folder ([Oci.partialDir]) while a pull runs.
+     * Module ids have no `-` after `custom-`, so another module's folders never match.
+     */
+    fun staleImageDirs(id: String, keys: Set<String>, existing: List<String>): List<String> =
+        existing.filter { it.startsWith("$id-") && it.removePrefix("$id-").removeSuffix(".partial") !in keys }
 }
