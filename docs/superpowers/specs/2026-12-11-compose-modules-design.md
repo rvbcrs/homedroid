@@ -550,8 +550,175 @@ Short emulator checks before the code that depends on them:
    setting.
 2. **Privilege drops.** Which of `setpriv`, `su-exec`, `gosu`, `s6-setuidgid`, `chpst` fail under
    proot `-0`; the `setpriv` shim lets Uptime Kuma start with its own entrypoint.
+
+   Note, 2026-12-11: checked on the same emulator, in Homedroid's app context, with the argv
+   of a running image module's proot (`-0 --link2symlink`, the image as root).
+   - Uptime Kuma `louislam/uptime-kuma:1.23.16`, added as a custom module without a command,
+     loops on `setpriv: activate capabilities: Permission denied` and `exited with 127`. Its
+     image is Debian 10 with util-linux 2.33.1. After its `usr/bin/setpriv` was replaced by
+     the shim (Task 8 Step 3, as written) and the module restarted, it logged
+     `Listening on 3001` and answered HTTP 302 to `/dashboard`.
+   - Only that old `setpriv` fails. Version 2.33.1 fails on every call except `--dump`, even
+     `setpriv id -u`. The newer ones switch the user (`id -u` gives 999) with
+     `--reuid=<user> --regid=<user> --clear-groups`: 2.39.3 in `mariadb:11.4.8` (Ubuntu
+     24.04), 2.41 in `postgres:17.6` and 2.41.5 in `valkey/valkey:8.1.13` (both Debian 13).
+   - These work too: `gosu` 1.19 (`postgres:17.6` and `postgres:17.6-alpine`) and 1.17
+     (`mariadb:11.4.8`), plus `runuser -u` and `su -s`. `postgres:17.6-alpine` now ships
+     `gosu`, not `su-exec`. `su-exec`, `s6-setuidgid` (s6) and `chpst -u` (runit) all work as
+     well; they were installed from Alpine 3.24 packages, because none of the pulled images
+     has them. Under `-0` the new uid is faked; the app's supplementary groups stay listed.
+   - **Do not shim a `setpriv` that works.** Valkey's entrypoint re-runs itself as long as
+     `id -u` is 0: `exec setpriv --reuid=valkey --regid=valkey --clear-groups -- "$0" "$@"`.
+     With the shim first in `PATH`, the uid stays 0 and the entrypoint loops: 80 shim calls
+     in 5 s, ended by `timeout` (rc 124). With the image's own `setpriv` it starts. So the
+     shim must replace `setpriv` only where it fails. One option is to probe it after the
+     pull inside proot: `setpriv --reuid 0 --regid 0 --clear-groups id -u` failed with 2.33.1
+     and printed 0 with 2.41. No other tool needs a shim.
+   - **`tini` fails as a Homedroid daemon.** `valkey/valkey:8.1.13` has the entrypoint
+     `tini -- docker-entrypoint.sh`. As a custom module, it loops on
+     `[FATAL tini (N)] tcsetpgrp failed: Permission denied`. tini calls `tcsetpgrp` on stdin
+     and ignores only `ENOTTY` and `ENXIO`. On a pipe, the call fails with `EACCES` here.
+     The Supervisor's daemon stdin is a pipe whose write end it closes. No AVC denial was
+     logged, so the exact cause is not confirmed. By hand, tini fails the same way with a
+     pipe as stdin, also with `tini -s`, and works with stdin from `/dev/null`. `dumb-init`
+     (Uptime Kuma) works with a pipe. Fix options:
+     - Services start daemons with stdin from `/dev/null`, for example
+       `redirectInput(File("/dev/null"))` instead of closing the pipe. Daemons still read
+       EOF.
+     - Per image, a wrap `["/bin/sh", "-ec", "exec \"$@\" </dev/null", "sh"]`. This was
+       checked with Valkey (check 3).
 3. **Databases.** Official `postgres`, `mariadb` and `valkey` images start with the adaptations,
    on their default guest ports behind the map.
+
+   Note, 2026-12-11: checked on the same emulator, in Homedroid's app context. Setup:
+   - Each image was pulled as a custom module without a port and then disabled.
+   - Each was then started by hand with that module's proot argv, a data bind, and
+     `--port-map=5432:20001:lo,3306:20002:lo,6379:20003:lo`.
+   - stdin was a pipe, like the Supervisor's.
+   - Clients were the image's own, run in a second proot with the same map, on the default
+     guest port.
+
+   All three answered on `127.0.0.1` and `::1` inside the map. All three were refused on the
+   guest port outside the map and on the real port from the LAN address.
+
+   - **`postgres:17.6`.**
+     - As pulled, without `sysvipc`: initdb stops with `could not create shared memory
+       segment: Function not implemented` (`shmget`).
+     - With the candidate (`sysvipc`, the mmap `args`, the Immich script ending in
+       `exec "$@"`): it starts.
+       - It logs `listening on IPv4 address "0.0.0.0", port 5432` and on `"::"`, and binds
+         `127.0.0.1:20001` and `::1:20001` (v6-only retry). So `listen_addresses='*'` works
+         behind an `lo` entry.
+       - `psql` reaches it at `-h 127.0.0.1 -p 5432`, `-h ::1` and `-h localhost`;
+         `inet_server_port()` reports 20001. A parallel query starts its 2 workers.
+     - Two gaps in the candidate script:
+       - The first start of a new folder trusts loopback (`psql -w` without a password
+         connected). initdb writes trust lines, and the script only tightens them at the
+         next start.
+       - With `POSTGRES_HOST_AUTH_METHOD=trust` and no password, the second start tightens
+         to md5 and the clients fail with `fe_sendauth: no password supplied`. In Docker,
+         those clients match `host all all all trust` over the network.
+     - The script below fixes both. Checked:
+       - Password, first start and restart: `scram-sha-256` on loopback, no-password login
+         refused. Same result with `postgres:17.6-alpine`.
+       - `trust`: no-password login works at both starts.
+       - Tightening of an older folder: same code as the candidate, which logged
+         `Homedroid: pg_hba.conf now requires a password on loopback`.
+     - Without the mmap argument, initdb picks `sysv`, which works with `sysvipc`. `posix`
+       fails at start (`could not open shared memory segment "/PostgreSQL.…": No such file or
+       directory`, Android has no `/dev/shm`). Keep `dynamic_shared_memory_type=mmap`: it
+       overrides `posix` in a configuration or folder made elsewhere.
+   - **`mariadb:11.4.8`.**
+     - The hostname inside proot is `localhost`.
+     - Without the wrap, the first start fails at "Securing system users" with
+       `ERROR 1133 (28000) ... Can't find any matching row in the user table`. That folder
+       stays broken: initialisation is skipped from then on, and every TCP login gets
+       `1130 - Host '127.0.0.1' is not allowed to connect`. The Romm recipe clears such a
+       folder. The adaptation does not need to, because it applies from the first start.
+     - With the candidate (the script below and both `args`), a new folder initialises and
+       starts:
+       - `Server socket created on IP: '0.0.0.0'` and `'::'`, bound on `127.0.0.1:20002` and
+         `::1:20002`.
+       - `mariadb -h 127.0.0.1 -P 3306` logs in as the created user (`t2@%`) and as root.
+       - `root@localhost` is kept.
+     - Neither argument was needed on an idle emulator:
+       - Native AIO was on (io_uring `ENOSYS`, then libaio), and a 50,000-row insert ran.
+       - `skip_name_resolve` is already 1 from the image's `05-skipcache.cnf`.
+     - Under heavy host load, a run without arguments stalled for 4 min and failed with
+       `ERROR 2026 (HY000): TLS/SSL error: certificate is not yet valid`. A run with
+       `--innodb-use-native-aio=0` under the same load did initialise. The cause was not
+       isolated.
+     - Keep both arguments: they are harmless. `mysql` images were not tested.
+   - **`valkey/valkey:8.1.13`** (the newest 8.1 patch).
+     - As a module it does not start because of `tini` (check 2).
+     - With stdin from `/dev/null`, its entrypoint (with its own `setpriv`) runs
+       `valkey-server *:6379`. The default `bind * -::*` gives `127.0.0.1:20003` and
+       `::1:20003`. `valkey-cli -h 127.0.0.1 -p 6379 ping` returns `PONG`.
+     - Without a password, any loopback client gets in. With `--requirepass` appended, the
+       server refuses with `NOAUTH Authentication required.`, so the `cache_no_password`
+       warning is right.
+     - No ARM64 copy-on-write warning: `valkey-server --check-system` gives
+       `[madvise-free-fork-bug]...OK` on kernel 5.15.41, and the start log has no warning.
+       Phones with older arm64 kernels were not checked; the Immich recipe's check stays
+       the reference there.
+     - `redis` images were not tested.
+
+   Values for `compose-adaptations.json` (Task 6):
+
+   | Family | `sysvipc` | `args` | `wrap` |
+   | --- | --- | --- | --- |
+   | `postgres` | `true` | `["-c", "dynamic_shared_memory_type=mmap"]` | `["/bin/sh", "-ec", <PostgreSQL script>, "sh"]` |
+   | `mariadb` | no | `["--innodb-use-native-aio=0", "--skip-name-resolve"]` | `["/bin/sh", "-ec", <MariaDB script>, "sh"]` |
+   | `redis` (`cache: true`) | no | none | none, unless Task 8 keeps daemon stdin a pipe: then `["/bin/sh", "-ec", "exec \"$@\" </dev/null", "sh"]` (checked) |
+
+   The checked argv was the wrap followed by the image's entrypoint and command. For
+   example: `/bin/sh -ec <script> sh docker-entrypoint.sh postgres -c
+   dynamic_shared_memory_type=mmap`.
+
+   PostgreSQL script:
+
+   ```sh
+   # initdb's default pg_hba.conf trusts every connection over 127.0.0.1 and ::1, and loopback is
+   # not a trust boundary. A compose file that asks for trust (POSTGRES_HOST_AUTH_METHOD=trust) keeps
+   # it: its clients connect without a password. Otherwise a new data folder gets scram-sha-256 on
+   # loopback from initdb, and one created before that is tightened in place where a loopback line
+   # still says trust. md5 there accepts a password stored either way.
+   d="${PGDATA:-/var/lib/postgresql/data}"
+   h="$d/pg_hba.conf"
+   if [ "${POSTGRES_HOST_AUTH_METHOD:-}" != trust ]; then
+     if [ -f "$h" ] && grep -Eq '^host[[:space:]].*(127[.]0[.]0[.]1/32|::1/128)[[:space:]]+trust' "$h"; then
+       sed -E 's,^(host[[:space:]].*(127[.]0[.]0[.]1/32|::1/128)[[:space:]]+)trust,\1md5,' "$h" > "$h.homedroid" &&
+         cat "$h.homedroid" > "$h"
+       rm -f "$h.homedroid"
+       echo 'Homedroid: pg_hba.conf now requires a password on loopback'
+     fi
+     if [ ! -s "$d/PG_VERSION" ] && [ -n "${POSTGRES_PASSWORD:-}${POSTGRES_PASSWORD_FILE:-}" ]; then
+       case " ${POSTGRES_INITDB_ARGS:-} " in
+         *" --auth-host"*|*" --auth="*|*" --auth "*|*" -A"*) ;;
+         *) export POSTGRES_INITDB_ARGS="--auth-host=scram-sha-256 ${POSTGRES_INITDB_ARGS:-}" ;;
+       esac
+     fi
+   fi
+   exec "$@"
+   ```
+
+   MariaDB script:
+
+   ```sh
+   # MariaDB's first start runs DROP USER root@<hostname> to tidy up. Android's hostname is
+   # localhost, so that drops root@localhost and the next statement fails with ERROR 1133. Run a
+   # copy of the image's entrypoint that skips the drop when the host is localhost.
+   case "$1" in
+   docker-entrypoint.sh|/usr/local/bin/docker-entrypoint.sh)
+     e=/tmp/homedroid-mariadb-entrypoint.sh
+     sed "s/@@hostname,/IF(@@hostname='localhost','',@@hostname),/" /usr/local/bin/docker-entrypoint.sh > "$e"
+     chmod 755 "$e"
+     shift
+     set -- "$e" "$@"
+     ;;
+   esac
+   exec "$@"
+   ```
 4. **Acceptance.** Immich's upstream compose file and example `.env` install and work; then
    Gitea with Postgres, and Vaultwarden.
 
