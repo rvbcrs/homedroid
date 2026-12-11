@@ -27,7 +27,7 @@ For a single image, see [Add a container image as a module](custom-images.md).
    - **Name**: the name on the module card. It defaults to the compose `name:`, else to the
      first service.
    - One row per service, with its pinned image, its download size and "adapted for Android"
-     for a known database or cache image.
+     for a known database, cache, Gitea or Forgejo image.
    - One line per port, with the real port it gets on the phone.
    - **Open button**: the published port that the card's **Open** button and domains use. Pick
      **No Open button** for a project without a web page.
@@ -78,14 +78,21 @@ env files of up to 16 KiB each.
   connections over loopback. If the compose file sets `POSTGRES_HOST_AUTH_METHOD=trust`,
   Homedroid keeps that setting so the project works as upstream wrote it. The report then
   warns: any app on the phone can connect to that database without a password.
+- **Gitea and Forgejo.** The images `gitea/gitea`, `docker.gitea.com/gitea`,
+  `codeberg.org/forgejo/forgejo` and `data.forgejo.org/forgejo/forgejo` get the environment
+  variable `GITEA__git_0X2E_config__core_0X2E_createObject=rename`. Gitea and Forgejo pass it on
+  to git, which then renames pushed objects into place. Without it, every push fails with
+  `bad pack`, because the sandbox emulates the hard links that git uses for this. A value for
+  that variable in the compose file wins. As for databases, an `entrypoint` of your own skips
+  the adaptation, and the report warns you. Tested on an Android emulator: Gitea 28.4.0 with
+  PostgreSQL 18 (push over HTTP and SSH, and a new repository with a first commit), and
+  Forgejo 14 with SQLite.
 - **Privilege drops.** Some images drop root with a `setpriv` that fails in the sandbox, for
   example Uptime Kuma 1.23. When Homedroid installs or updates an image, it puts a small wrapper
   in place of the image's own `setpriv`. Each time the program calls `setpriv`, the wrapper
   first tests the image's own one. If the test passes, the image's `setpriv` runs as usual. If
   it fails, the wrapper runs the program as the current user. These images start without an
-  `entrypoint:` or `command:` of your own. Uptime Kuma, however, also starts through
-  `dumb-init`, which keeps it running after a stop or restart. See
-  [What often does not run](#what-often-does-not-run) for that problem and its workaround.
+  `entrypoint:` or `command:` of your own.
 - **Ports.** Each service sees the ports from the compose file. Homedroid maps them to real
   ports on the phone. See [Ports](#ports).
 - **Absolute host paths.** A bind such as `/srv/media:/media` is kept inside the module's own
@@ -114,6 +121,10 @@ Ignored keys get a note or a warning, so you can see what each one means for the
   `ulimits`, `init`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`, `pull_policy`,
   `dns` settings and `x-*` keys: notes. Each service runs once, as the sandbox's fake root, and
   the supervisor restarts it when it exits.
+- A stop or restart gives each service 3 seconds to exit, whatever `stop_grace_period` says.
+  After that, the service is killed, together with every process it started. A service that
+  needs longer to shut down, such as Uptime Kuma, is stopped part way. Databases recover from
+  this on their next start.
 - `privileged`, `cap_add`, `devices`, `sysctls`, `security_opt`: warnings. The sandbox cannot
   grant them.
 - `/etc/localtime` and `/etc/timezone` binds are skipped; the image uses its own time zone data.
@@ -241,22 +252,11 @@ Select **Edit** on the card. The Compose tab opens with the stored files. Change
 - **Images that need Docker itself**, real root, extra capabilities or devices.
 - **Images that start with `/init`**, such as those built on s6-overlay. The report warns you. A
   `command:` or `entrypoint:` that runs the app directly sometimes works.
-- **Images that start through `dumb-init` or `tini`**, such as Uptime Kuma. This is a known
-  bug. After a stop or restart of the module, the main process of such an image can keep
-  running outside Homedroid's control. It uses memory (about 170 MB for Uptime Kuma) until you
-  force-stop Homedroid in Android's settings, and each restart can leave one more. dumb-init
-  showed this in a test; tini probably does the same. To avoid it, set `entrypoint:` on that
-  service to the program itself, so that dumb-init or tini does not run. That is the part of
-  the image's entrypoint after `dumb-init --` or `tini --`. As `entrypoint:` also replaces the
-  image's command, add the image's command under `command:`.
 - **Images without `/usr/bin/env`** (scratch and distroless images). The install stops and names
   the service.
 - **Heavy projects.** Each service is a real process on the phone. Machine learning images
   and large databases need several GB of storage and much memory. The report warns about
   large images.
-- **Git hosting.** In a test of Gitea with PostgreSQL, the web pages, accounts and empty
-  repositories worked, but `git push` was refused with `bad pack`, and a repository created
-  with a first commit failed the same way.
 
 If a module installs but a service does not start, open its log from the **Services** list on
 the **Overview** page.

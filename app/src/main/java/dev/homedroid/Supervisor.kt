@@ -13,8 +13,10 @@ import java.util.concurrent.TimeUnit
  * Runs each [Spec] on its own thread and restarts it with exponential backoff when it exits.
  *
  * Every daemon starts in its own session (setsid), and stops are sent to that whole process
- * group. Signalling only the direct child isn't enough: proot ignores SIGTERM, and killing it
- * orphans the program it was tracing.
+ * group. Signalling only the direct child isn't enough: proot ignores SIGTERM, so the programs
+ * it traces must get the SIGTERM themselves to stop cleanly. The SIGKILL after the grace period
+ * takes every tracee with it, also those in a session of their own (dumb-init's child): proot
+ * runs with --kill-on-exit, which our patch backs with PTRACE_O_EXITKILL.
  */
 class Supervisor internal constructor(
     private val logsDir: File,

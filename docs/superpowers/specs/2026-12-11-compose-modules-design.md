@@ -414,6 +414,13 @@ is applied when the service does not override its entrypoint, otherwise it becom
   hostname.
 - **Redis / Valkey** (`redis`, `valkey/valkey`): the ARM64 copy-on-write check from the Immich
   recipe.
+- Update, 2026-12-11 (bug fix): **Gitea / Forgejo** (`gitea/gitea`, `docker.gitea.com/gitea`,
+  `codeberg.org/forgejo/forgejo`, `data.forgejo.org/forgejo/forgejo`). Not a database
+  (`"database": false`, so no `db_latest`). Adaptations gained an `env` map, set under the
+  compose file's own environment (the file wins; the adaptation's names first, sorted).
+  This family sets `GITEA__git_0X2E_config__core_0X2E_createObject=rename`: under proot's
+  `--link2symlink`, git's `link()` of a received object becomes a symlink into the push
+  quarantine, which git then deletes, so every push failed with `bad pack`.
 
 The report shows "adapted for Android" on these services. Other images run as they are.
 
@@ -688,6 +695,7 @@ Short emulator checks before the code that depends on them:
    | `postgres` | `true` | `["-c", "dynamic_shared_memory_type=mmap"]` | `["/bin/sh", "-ec", <PostgreSQL script>, "sh"]` |
    | `mariadb` | no | `["--innodb-use-native-aio=0", "--skip-name-resolve"]` | `["/bin/sh", "-ec", <MariaDB script>, "sh"]` |
    | `redis` (`cache: true`) | no | none | none, unless Task 8 keeps daemon stdin a pipe: then `["/bin/sh", "-ec", "exec \"$@\" </dev/null", "sh"]` (checked) |
+   | `gitea` (`database: false`, `env`: `GITEA__git_0X2E_config__core_0X2E_createObject=rename`; added by the bug fix) | no | none | none |
 
    The checked argv was the wrap followed by the image's entrypoint and command. For
    example: `/bin/sh -ec <script> sh docker-entrypoint.sh postgres -c
@@ -769,21 +777,16 @@ Short emulator checks before the code that depends on them:
      - Before **Check for updates** ran, the update status was `unknown`. After it, the
        status was `current`.
      - Remove, then Delete: the image folder and `appdata/custom-uptimekuma` were gone.
-     - **Bug, not fixed here.** Each stop of this module (disable, edit, remove) left the old
-       `uptime-kuma` process alive: PPID 1, `TracerPid: 0`, 2 threads, about 170 MB RSS
-       each. Its log ends at `[DB] INFO: Closing the database`. Two such processes were
-       still alive more than 20 minutes later; a third exited after a few minutes. The probable
-       cause: `dumb-init` starts the app in its own session, so the Supervisor's group
-       SIGKILL after the 3 s `GRACE_MS` does not reach it. That SIGKILL also kills proot
-       before `--kill-on-exit` can act, so the tracee is detached and keeps running outside
-       proot. The leftovers could not be killed from `run-as`; only a force-stop of
-       Homedroid removes them. Image modules that use `dumb-init` (Uptime Kuma 1.23) are
-       probably affected too; not checked. `tini` probably behaves the same way.
-       **Open bug**, left to the owner: no product code was changed for it. Until it is fixed,
-       both guides name it under "What often does not run", and give the workaround: an
-       `entrypoint:` (compose) or a start command (image module) that runs the program
-       without `dumb-init` or `tini`. The guides no longer say that Uptime Kuma needs no start
-       command without this caveat.
+     - **Bug found here, fixed afterwards.** Each stop of this module (disable, edit, remove)
+       left the old `uptime-kuma` process alive: PPID 1, `TracerPid: 0`, 2 threads, about
+       170 MB RSS each, until a force-stop of Homedroid. Cause, confirmed: `dumb-init` starts
+       the app in its own session, outside the group that the Supervisor SIGKILLs after the
+       3 s `GRACE_MS`; that SIGKILL kills proot before `--kill-on-exit` can act, and the
+       kernel detaches the tracees. **Fixed** by `native/patches/proot-ptrace-exitkill.patch`:
+       with `--kill-on-exit`, proot also sets `PTRACE_O_EXITKILL`, so the kernel kills every
+       tracee when proot dies. Emulator, Uptime Kuma 1.23.16: before the fix, disable left
+       `node` (167 MB), Kuma's `nscd` and its `sudo service nscd stop` with PPID 1; after it,
+       disable, restart and remove left no process, and the siblings kept their PIDs.
    - **Uptime Kuma 1.x**, from the upstream 1.23.X `docker/docker-compose.yml`
      (`louislam/uptime-kuma:1`, Debian 10, util-linux 2.33.1). The shim was installed. The
      module started with the image's own entrypoint and no command override. It logged
@@ -838,10 +841,14 @@ Short emulator checks before the code that depends on them:
        - PostgreSQL kept PID 10114, and Mosquitto kept its PIDs.
        - No job ran, and both image metadata files were unchanged.
      - Removed and deleted. No process was left behind.
-     - **Not working:** `git push` over HTTP was refused with `remote rejected (bad pack)`.
-       Creating a repository with a first commit failed with `unpack should have generated
-       <sha>, but I can't find it!`. The cause was not isolated; git's object quarantine
-       under proot `--link2symlink` is the first suspect.
+     - **Bug found here, fixed afterwards.** `git push` over HTTP was refused with
+       `remote rejected (bad pack)`, and creating a repository with a first commit failed with
+       `unpack should have generated <sha>, but I can't find it!`. Cause, confirmed: under
+       `--link2symlink`, the objects that git moves out of the push quarantine became symlinks
+       to `.l2s` files inside it, and dangled once git deleted it. **Fixed** by the `gitea`
+       adaptation (`core.createObject=rename`). Emulator, same stack: before, HTTP 500 and
+       `bad pack`; after, a new repository with a first commit, HTTP and SSH push, and a clone
+       that matches the pushed commits. Forgejo 14 with SQLite also pushes.
    - **Immich: not run on the emulator (owner decision); check on a phone.**
      - Only Check ran, with the v3.4.2 release `docker-compose.yml` and `example.env`: no
        refusals, ≈ 822 MB in total.

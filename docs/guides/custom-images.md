@@ -96,6 +96,10 @@ so change the variable that sets its port in the same edit.
 
 Homedroid does not look for newer tags on its own. You decide when to move to a new version.
 
+A stop or restart gives the app 3 seconds to exit. After that, it is killed, together with
+every process it started. An app that needs longer to shut down, such as Uptime Kuma, is
+stopped part way. Databases recover from this on their next start.
+
 ## Remove and delete
 
 - **Remove** uninstalls the module and its image. Its data folders stay, unless you tick
@@ -122,15 +126,12 @@ usually fail:
   command. When Homedroid installs or updates an image, it puts a small wrapper in place of the
   image's own `setpriv`. Each time the program calls `setpriv`, the wrapper first tests the
   image's own one. If the test passes, the image's `setpriv` runs as usual. If it fails in the
-  sandbox, the wrapper runs the program as the current user. Uptime Kuma, however, also starts
-  through `dumb-init`: see the next point.
-- **Images that start through `dumb-init` or `tini`**, such as Uptime Kuma 1.23. This is a known
-  bug. After a stop or restart of the module, the main process of such an image can keep
-  running outside Homedroid's control. It uses memory (about 170 MB for Uptime Kuma) until you
-  force-stop Homedroid in Android's settings, and each restart can leave one more. dumb-init
-  showed this in a test; tini probably does the same. To avoid it, enter a start command under
-  **Advanced** that runs the program itself, without dumb-init or tini: the part of the
-  image's entrypoint after `dumb-init --` or `tini --`, followed by the image's command.
+  sandbox, the wrapper runs the program as the current user.
+- **Git servers such as Gitea and Forgejo.** As image modules, they refuse every push with
+  `bad pack`: the sandbox emulates the hard links that git uses to store pushed objects. Add
+  the environment variable `GITEA__git_0X2E_config__core_0X2E_createObject` with the value
+  `rename`, and git renames those objects into place instead. A Gitea or Forgejo compose
+  module gets this setting by itself: see [the compose guide](compose-modules.md).
 - **Two modules that want the same port.** See [Ports](#ports).
 
 If a module installs but does not start, open its log from the **Services** list on the
