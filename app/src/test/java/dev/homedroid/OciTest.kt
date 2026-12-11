@@ -358,4 +358,103 @@ class OciTest {
         assertEquals("custom-kuma-server.partial", partial.name)
         assertNotEquals(dest, partial)
     }
+    // ---- resolve: HEAD first ----
+
+    /** A registry on loopback; [handler] gets each request (method, path, headers) and answers it. */
+    private class FakeRegistry(val handler: (com.sun.net.httpserver.HttpExchange) -> Unit) : AutoCloseable {
+        val requests = java.util.Collections.synchronizedList(ArrayList<String>())
+        val accepts = java.util.Collections.synchronizedList(ArrayList<String?>())
+        val auths = java.util.Collections.synchronizedList(ArrayList<String?>())
+        private val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0)
+        val host get() = "127.0.0.1:${server.address.port}"
+        init {
+            server.createContext("/") { ex ->
+                requests += "${ex.requestMethod} ${ex.requestURI.path}"
+                accepts += ex.requestHeaders.getFirst("Accept")
+                auths += ex.requestHeaders.getFirst("Authorization")
+                handler(ex)
+                ex.close()
+            }
+            server.start()
+        }
+        override fun close() = server.stop(0)
+    }
+
+    private fun com.sun.net.httpserver.HttpExchange.reply(code: Int, body: ByteArray = ByteArray(0), vararg headers: Pair<String, String>) {
+        headers.forEach { (k, v) -> responseHeaders.add(k, v) }
+        // A HEAD answer has no body, whatever its length says.
+        sendResponseHeaders(code, if (requestMethod == "HEAD") -1L else if (body.isEmpty()) -1L else body.size.toLong())
+        if (requestMethod != "HEAD" && body.isNotEmpty()) responseBody.write(body)
+    }
+
+    private val manifestBody = """{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}""".toByteArray()
+    private val manifestDigest = Oci.digestOf(manifestBody)
+
+    @Test fun resolveTakesTheDigestFromAHeadResponseWithoutReadingTheManifest() {
+        FakeRegistry { ex -> ex.reply(200, manifestBody, "Docker-Content-Digest" to manifestDigest) }.use { reg ->
+            val pinned = Oci("arm64", scheme = "http").resolve("${reg.host}/app/img:release")
+            assertEquals("${reg.host}/app/img@$manifestDigest", pinned)
+            assertEquals(listOf("HEAD /v2/app/img/manifests/release"), reg.requests)
+            assertTrue(reg.accepts.single()!!.contains("application/vnd.oci.image.index.v1+json"))
+        }
+    }
+
+    @Test fun resolveFallsBackToGetWhenHeadIsRefusedOrHasNoUsableDigest() {
+        val cases = mapOf<String, (com.sun.net.httpserver.HttpExchange) -> Unit>(
+            "405" to { ex -> if (ex.requestMethod == "HEAD") ex.reply(405) else ex.reply(200, manifestBody) },
+            "404" to { ex -> if (ex.requestMethod == "HEAD") ex.reply(404) else ex.reply(200, manifestBody) },
+            "no header" to { ex -> ex.reply(200, manifestBody) },
+            "not a digest" to { ex -> ex.reply(200, manifestBody, "Docker-Content-Digest" to "sha256:abc") },
+            "another algorithm" to { ex -> ex.reply(200, manifestBody, "Docker-Content-Digest" to "sha512:" + "a".repeat(64)) },
+        )
+        for ((name, handler) in cases) FakeRegistry(handler).use { reg ->
+            val pinned = Oci("arm64", scheme = "http").resolve("${reg.host}/app/img:release")
+            assertEquals(name, "${reg.host}/app/img@$manifestDigest", pinned)
+            assertEquals(name, listOf("HEAD /v2/app/img/manifests/release", "GET /v2/app/img/manifests/release"), reg.requests)
+            assertEquals(name, reg.accepts[0], reg.accepts[1])
+        }
+    }
+
+    @Test fun resolveStillMapsAMissingTagAndANonManifestPage() {
+        FakeRegistry { ex -> ex.reply(404) }.use { reg ->
+            val e = try { Oci("arm64", scheme = "http").resolve("${reg.host}/app/img:gone"); null } catch (e: Oci.InspectError) { e }
+            assertEquals("not_found", e?.code)
+            assertEquals(listOf("HEAD /v2/app/img/manifests/gone", "GET /v2/app/img/manifests/gone"), reg.requests)
+        }
+        FakeRegistry { ex -> ex.reply(200, "<html>".toByteArray()) }.use { reg ->
+            val e = try { Oci("arm64", scheme = "http").resolve("${reg.host}/app/img:x"); null } catch (e: Oci.InspectError) { e }
+            assertEquals("network", e?.code)
+        }
+    }
+
+    @Test fun resolveAsksForATokenOnceAndKeepsItForTheFallback() {
+        lateinit var realm: String
+        FakeRegistry { ex ->
+            when {
+                ex.requestURI.path == "/token" -> ex.reply(200, """{"token":"t0k"}""".toByteArray())
+                ex.requestHeaders.getFirst("Authorization") != "Bearer t0k" ->
+                    ex.reply(401, ByteArray(0), "WWW-Authenticate" to """Bearer realm="$realm",service="reg"""")
+                ex.requestMethod == "HEAD" -> ex.reply(405)
+                else -> ex.reply(200, manifestBody)
+            }
+        }.use { reg ->
+            realm = "http://${reg.host}/token"
+            val pinned = Oci("arm64", scheme = "http").resolve("${reg.host}/app/img:release")
+            assertEquals("${reg.host}/app/img@$manifestDigest", pinned)
+            assertEquals(
+                listOf("HEAD /v2/app/img/manifests/release", "GET /token", "HEAD /v2/app/img/manifests/release", "GET /v2/app/img/manifests/release"),
+                reg.requests,
+            )
+            assertEquals("Bearer t0k", reg.auths.last())
+        }
+    }
+
+    @Test fun digestHeaderMustBeASha256Digest() {
+        val d = "sha256:" + "0123456789abcdef".repeat(4)
+        assertEquals(d, Oci.digestFromHeader(d))
+        assertEquals(d, Oci.digestFromHeader(" $d "))
+        for (bad in listOf(null, "", "sha256:abc", "sha256:" + "A".repeat(64), "sha256:" + "a".repeat(65), "md5:" + "a".repeat(64), "$d, $d")) {
+            assertNull("$bad", Oci.digestFromHeader(bad))
+        }
+    }
 }

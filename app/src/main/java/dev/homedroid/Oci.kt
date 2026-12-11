@@ -55,6 +55,8 @@ class ImageInfo(
 class Oci(
     private val arch: String,
     private val zstd: ((InputStream) -> InputStream)? = null,
+    /** "https" always; tests answer as a registry on loopback with "http". */
+    private val scheme: String = "https",
 ) {
     /** Pulls [ref] (like ghcr.io/org/app:tag) into [dest], replacing what is there. */
     fun pull(ref: String, dest: File, log: (String) -> Unit) {
@@ -141,9 +143,23 @@ class Oci(
         if (DIGEST.matches(image.reference)) {
             pinnedRef(ref, image.reference)
         } else {
-            val bytes = fetchBytes(image, "manifests/${image.reference}", MANIFEST_TYPES, bound)
-            JSONObject(String(bytes, Charsets.UTF_8))   // a manifest or an index, not some other page
-            pinnedRef(ref, digestOf(bytes))
+            // HEAD first: it costs no manifest download, and Docker Hub does not count it against its pull limit.
+            val header = try {
+                connect(image, "manifests/${image.reference}", MANIFEST_TYPES, bound, "HEAD").let { c ->
+                    try { digestFromHeader(c.getHeaderField("Docker-Content-Digest")) } finally { c.disconnect() }
+                }
+            } catch (e: InspectError) {
+                null   // refused or unreadable: the GET below decides, with the same error mapping
+            } catch (e: IOException) {
+                null
+            }
+            if (header != null) {
+                pinnedRef(ref, header)
+            } else {
+                val bytes = fetchBytes(image, "manifests/${image.reference}", MANIFEST_TYPES, bound)
+                JSONObject(String(bytes, Charsets.UTF_8))   // a manifest or an index, not some other page
+                pinnedRef(ref, digestOf(bytes))
+            }
         }
     }
 
@@ -222,14 +238,21 @@ class Oci(
         }
     }
 
-    /** GET from the registry, handling anonymous token auth and blob redirects. */
-    private fun open(image: ImageRef, path: String, accept: String, bound: Bound? = null): InputStream {
-        var url = URL("https://${image.registry}/v2/${image.repo}/$path")
+    private fun open(image: ImageRef, path: String, accept: String, bound: Bound? = null): InputStream =
+        connect(image, path, accept, bound).inputStream
+
+    /**
+     * [method] to the registry, handling anonymous token auth and blob redirects; the connection
+     * of the first 200 answer, for the caller to read and disconnect.
+     */
+    private fun connect(image: ImageRef, path: String, accept: String, bound: Bound? = null, method: String = "GET"): HttpURLConnection {
+        var url = URL("$scheme://${image.registry}/v2/${image.repo}/$path")
         var withAuth = true
         var retries = 0
         repeat(12) {
             val c = (url.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
+                requestMethod = method
                 if (bound == null) {
                     connectTimeout = 20_000
                     readTimeout = 120_000
@@ -244,7 +267,7 @@ class Oci(
             val status = c.responseCode
             if (bound != null) boundedError(status, image.repo, image.token != null || !withAuth)?.let { c.disconnect(); throw it }
             when (val code = status) {
-                200 -> return c.inputStream
+                200 -> return c
                 301, 302, 303, 307, 308 -> {
                     // Blob storage URLs are pre-signed; the registry token must not follow.
                     url = URL(url, c.getHeaderField("Location"))
@@ -338,6 +361,9 @@ class Oci(
         }
 
         private val DIGEST = Regex("sha256:[0-9a-f]{64}")
+
+        /** The `Docker-Content-Digest` header value when it is a `sha256:<64 hex>` digest, else null. */
+        internal fun digestFromHeader(value: String?): String? = value?.trim()?.takeIf { DIGEST.matches(it) }
 
         /** True when [dir] already holds [expectedRef] with an intact image config. */
         fun isUpToDate(dir: File, expectedRef: String): Boolean =
