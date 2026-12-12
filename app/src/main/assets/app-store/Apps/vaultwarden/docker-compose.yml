@@ -18,7 +18,7 @@ x-casaos:
   title:
     en_us: Vaultwarden
   tagline:
-    en_us: Password manager server that works with the Bitwarden apps
+    en_us: Password manager server that works with the Bitwarden apps. Needs HTTPS (a Homedroid domain)
   icon: icons/vaultwarden.png
   port_map: "10380"
 

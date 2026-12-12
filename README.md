@@ -599,7 +599,8 @@ See the [compose guide](docs/guides/compose-modules.md).
 The **App store** tab of **Modules** lists ready-made apps, each a compose recipe that Homedroid
 turns into one module. Homedroid's own store has four apps, each installed through the store on
 an arm64 Android 13 emulator with its first-run setup done and its data kept across a restart:
-Uptime Kuma, Vaultwarden, Gitea with PostgreSQL, and Forgejo. These show **Tested**. Physical
+Uptime Kuma, Vaultwarden, Gitea with PostgreSQL, and Forgejo. These show **Tested**.
+Vaultwarden's web vault needs HTTPS, so open it through a Homedroid domain. Physical
 phones are not tested yet. A recipe of the own store that was not tested on your phone's
 processor shows **Homedroid**. You can also add CasaOS app stores (a GitHub repository, a
 `.tar.gz` or `.zip` archive, or an `index.json`) from **Sources…**. Apps from those stores show
