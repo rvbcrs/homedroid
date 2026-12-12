@@ -23,6 +23,7 @@ class Dashboard(private val ctx: Context) {
     private val deploys = Deploys(ctx, paths)
     private val deployApi = DeployApi(ctx, paths)
     private val customModules = CustomModules(ctx, paths, apps, deploys, cfg)
+    private val appStore = AppStore(ctx, paths, apps)
     private val alpine = Alpine(ctx, paths)
     private val files = FileBrowser(ctx, paths)
     private val ssh = SshAdmin(paths, alpine)
@@ -252,6 +253,7 @@ class Dashboard(private val ctx: Context) {
                 Response.json(modules())
             }
             seg.size >= 2 && seg[0] == "modules" && seg[1] == "custom" -> customModules.handle(r, seg.drop(2))
+            seg[0] == "store" -> appStore.handle(r, seg.drop(1))
             r.method == "POST" && seg == listOf("modules", "check-updates") -> checkModuleUpdates()
             r.method == "POST" && seg == listOf("modules", "update-all") -> updateAllModules(r)
             r.method == "GET" && seg.size == 3 && seg[0] == "modules" && seg[2] == "export" -> exportApp(seg[1], r, peer)

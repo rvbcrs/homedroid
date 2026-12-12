@@ -37,10 +37,13 @@ class ServerService : Service() {
         private const val ACTION_DEPLOY = "dev.homedroid.DEPLOY"
         private const val ACTION_UNDEPLOY = "dev.homedroid.UNDEPLOY"
         private const val ACTION_MINECRAFT_VERSION = "dev.homedroid.MINECRAFT_VERSION"
+        private const val ACTION_STORE_IMPORT = "dev.homedroid.STORE_IMPORT"
         private const val EXTRA_APP = "app"
         private const val EXTRA_APPS = "apps"
         private const val EXTRA_SERVICES = "services"
         private const val EXTRA_VERSION = "version"
+        private const val EXTRA_URL = "url"
+        private const val EXTRA_SOURCE = "source"
         private const val EXTRA_DELETE_DATA = "deleteData"
         private const val EXTRA_DELETE_LIBRARY = "deleteLibrary"
         private const val EXTRA_FOLLOW = "followTags"
@@ -168,6 +171,14 @@ class ServerService : Service() {
             )
         }
 
+        /** Adds the app store at [url], or refreshes store [sourceId], as a job; see [AppStore.importStore]. */
+        fun importStore(ctx: Context, url: String?, sourceId: String?) {
+            ctx.startForegroundService(
+                Intent(ctx, ServerService::class.java).setAction(ACTION_STORE_IMPORT)
+                    .putExtra(EXTRA_URL, url).putExtra(EXTRA_SOURCE, sourceId)
+            )
+        }
+
         private fun startDeployJob(ctx: Context, action: String, id: String) {
             ctx.startForegroundService(
                 Intent(ctx, ServerService::class.java).setAction(action).putExtra(EXTRA_DEPLOY, id)
@@ -279,6 +290,11 @@ class ServerService : Service() {
             ACTION_MINECRAFT_VERSION -> {
                 val version = intent.getStringExtra(EXTRA_VERSION) ?: return START_STICKY
                 installer.execute { runMinecraftVersionJob(version) }
+            }
+            ACTION_STORE_IMPORT -> {
+                val url = intent.getStringExtra(EXTRA_URL)
+                val sourceId = intent.getStringExtra(EXTRA_SOURCE)
+                installer.execute { runStoreImport(url, sourceId) }
             }
         }
         return START_STICKY
@@ -603,6 +619,29 @@ class ServerService : Service() {
         if (error == null && apps.isInstalled(app) && !Config(this).isDisabled(app.id)) {
             supervisor?.daemons?.filter { it.spec.name in app.serviceNames }?.forEach { it.restart() }
         }
+    }
+
+    /** Adds or refreshes an app store; a failure leaves the store's previous copy listed and usable. */
+    private fun runStoreImport(url: String?, sourceId: String?) {
+        val paths = Paths(this)
+        val store = AppStore(this, paths, Apps(this, paths))
+        val target = try {
+            store.target(url, sourceId)
+        } catch (e: AppStore.ImportError) {
+            Jobs.begin("Importing app store ${url ?: sourceId}")
+            Jobs.finish(e.text)
+            return
+        }
+        Jobs.begin("Importing app store ${target.name}")
+        val error = try {
+            store.importStore(target, Jobs::line)
+            null
+        } catch (e: AppStore.ImportError) {
+            e.text
+        } catch (e: Exception) {
+            "store_failed: ${e.message ?: e.toString()}"
+        }
+        Jobs.finish(error)
     }
 
     /** Updates [requestedIds] one by one, stopping and restarting only the affected group of apps. */
