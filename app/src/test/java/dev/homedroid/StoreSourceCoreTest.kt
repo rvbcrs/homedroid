@@ -132,6 +132,16 @@ class StoreSourceCoreTest {
         assertEquals("https://x.io/s/c.yml", noSlash[0].composeUrl)
     }
 
+    @Test fun badIconIsDroppedNotRefused() {
+        val e = StoreSourceCore.parseIndex(
+            """[{"id":"a","compose_url":"a.yml","icon":"http://x.io/a.png"},{"id":"b","compose_url":"b.yml","icon":"http://[bad"},{"id":"c","compose_url":"c.yml","icon":5}]""",
+            "https://x.io/index.json",
+        )
+        assertEquals(listOf("a", "b", "c"), e.map { it.id })
+        assertEquals(listOf(null, null, null), e.map { it.iconUrl })
+        assertEquals("https://x.io/a.yml", e[0].composeUrl)
+    }
+
     @Test fun indexRefusals() {
         fun code(json: String) = assertThrows(json, StoreSourceCore.Invalid::class.java) { StoreSourceCore.parseIndex(json, "https://x.io/index.json") }.code
         fun app(id: String, url: String = "a.yml") = """{"id":"$id","compose_url":"$url"}"""
@@ -141,7 +151,6 @@ class StoreSourceCoreTest {
         assertEquals("store_not_casaos", code("""{"apps":[${app("a" + "b".repeat(128))}]}"""))
         assertEquals("store_not_casaos", code("""{"apps":[${app("a", "http://x.io/a.yml")}]}"""))
         assertEquals("store_not_casaos", code("""{"apps":[{"id":"a"}]}"""))
-        assertEquals("store_not_casaos", code("""{"apps":[{"id":"a","compose_url":"a.yml","icon":"http://x.io/a.png"}]}"""))
         assertEquals("store_not_casaos", code("""{"apps":[1]}"""))
         assertEquals("store_not_casaos", code("""{"nope":[]}"""))
         assertEquals("store_not_casaos", code("<html>"))

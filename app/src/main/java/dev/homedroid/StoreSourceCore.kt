@@ -146,8 +146,9 @@ object StoreSourceCore {
             if (id == null || !INDEX_ID.matches(id) || !seen.add(id)) throw Invalid(NOT_CASAOS)
             val compose = o.opt("compose_url") as? String
             if (compose.isNullOrBlank()) throw Invalid(NOT_CASAOS)
+            // icons are optional: one that is not https or does not resolve is dropped, the app stays
             val icon = (o.opt("icon") as? String)?.takeIf { it.isNotBlank() }
-            out.add(IndexEntry(id, resolve(base, compose), icon?.let { resolve(base, it) }))
+            out.add(IndexEntry(id, resolve(base, compose), icon?.let { try { resolve(base, it) } catch (e: Invalid) { null } }))
         }
         return out
     }
