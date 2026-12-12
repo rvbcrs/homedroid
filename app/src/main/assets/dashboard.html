@@ -4321,7 +4321,8 @@ async function customModuleDialog(id, preset) {
     composeStep();
   } else if (preset) {
     // A store tile: its recipe and generated .env on the Compose tab, checked as soon as the dialog shows.
-    compose = {...compose, compose: preset.compose, files: preset.files, name: preset.name, uiPort: preset.uiPort ?? null};
+    // Only a port_map pre-selects the Open port; without one the phone's suggestion from the check stands.
+    compose = {...compose, compose: preset.compose, files: preset.files, name: preset.name, uiPort: preset.uiPort ?? undefined};
     composeStep();
   } else if (stored) {
     step2({name: stored.name, image: stored.image, port: stored.port ?? null, web: !!stored.web, volumes: stored.volumes || [],
@@ -4530,14 +4531,13 @@ async function storeOpenApp(source, id) {
   let r;
   try { r = await api(`store/app/${encodeURIComponent(source)}/${encodeURIComponent(id)}`, {at}); }
   catch (e) { toast(customErrorText(e, copy), true); return; }
-  await customModuleDialog(undefined, {storeApp: key, name: r.title, compose: r.compose, files: r.files || {}, uiPort: r.portMap});
+  await customModuleDialog(undefined, {storeApp: key, name: r.title, compose: r.compose, files: r.files || {}, uiPort: r.portMap ?? undefined});
 }
 /** The stores of the Sources dialog's suggestions: only text until the user presses Add store. */
 const STORE_SUGGESTIONS = [
   {name: 'Casa App Store', url: 'https://github.com/IceWhaleTech/CasaOS-AppStore'},
-  {name: 'BigBearTechWorld', url: 'https://github.com/bigbeartechworld/big-bear-casaos'},
   {name: 'TMC Store', url: 'https://github.com/mariosemes/CasaOS-TMCstore'},
-  {name: 'Zima App Store', url: 'https://github.com/IceWhaleTech/_appstore'},
+  {name: 'Zima App Store', url: 'https://github.com/justserdar/ZimaOS-AppStore'},
   {name: 'Coolstore', url: 'https://github.com/WisdomSky/CasaOS-Coolstore'},
   {name: 'Casa LinuxServer', url: 'https://github.com/WisdomSky/LinuxServer-AppStore'},
 ];

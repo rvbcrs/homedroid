@@ -316,6 +316,15 @@ test('clicking a tile opens the Compose tab filled in and checks it', async () =
   assert.equal(create.options.body.compose, recipe.compose);
   assert.equal(t.dialog.open, false);
 
+  // Without a portMap nothing is pre-selected: the phone's suggested Open port from the check stands.
+  const noMap = load({api: path => { if (path === 'modules/custom/compose/check') return {...CHECK, ports: [{...CHECK.ports[0], guest: 8080, real: 21001}], uiPort: 8080}; }});
+  await noMap.storeOpenApp('homedroid', 'vaultwarden');
+  assert.equal(noMap.form.elements.uiPort.value, '8080');
+  // A portMap the check does not publish falls back to the same suggestion.
+  const stray = load({api: path => { if (path === 'modules/custom/compose/check') return {...CHECK, ports: [{...CHECK.ports[0], guest: 8080, real: 21001}], uiPort: 8080}; }});
+  await stray.storeOpenApp('homedroid', 'uptime-kuma');
+  assert.equal(stray.form.elements.uiPort.value, '8080');
+
   // A refused check leaves Add off, as for pasted text.
   const bad = load({api: path => { if (path === 'modules/custom/compose/check') return {...CHECK, ok: false, lines: [{level: 'refuse', code: 'build_only', line: 3, service: 'x', params: {}}]}; }});
   await bad.storeOpenApp('homedroid', 'gitea');
@@ -431,9 +440,11 @@ test('sources dialog adds, refreshes and removes a store', async () => {
 test('suggestions only fill the field', async () => {
   const t = load();
   await t.storeSourcesDialog();
-  const names = ['Casa App Store', 'BigBearTechWorld', 'TMC Store', 'Zima App Store', 'Coolstore', 'Casa LinuxServer'];
+  const names = ['Casa App Store', 'TMC Store', 'Zima App Store', 'Coolstore', 'Casa LinuxServer'];
   assert.deepEqual([...t.STORE_SUGGESTIONS.map(s => s.name)], names);
   assert.ok(t.STORE_SUGGESTIONS.every(s => /^https:\/\//.test(s.url)));
+  assert.equal(t.STORE_SUGGESTIONS.find(s => s.name === 'Zima App Store').url, 'https://github.com/justserdar/ZimaOS-AppStore');
+  assert.ok(!t.STORE_SUGGESTIONS.some(s => /big-?bear/i.test(s.name + s.url)));
   const buttons = t.form.buttons.filter(b => b.attrs['data-store-act'] === 'suggest');
   assert.deepEqual(buttons.map(b => b.textContent), names);
   // The page holds no third-party address: the button carries an index, the script the address.
