@@ -80,8 +80,10 @@ Measured on an Android 13 arm64-v8a emulator, 2026-12-12:
 | Casa App Store (`https://casaos.app/store/main.zip`) | 183 | 136 | 26 not for this processor, 9 refused, 6 privileged, 6 too big, 0 download failures | about 4 s |
 | Coolstore | 62 | 51 | 9 not for this processor, 1 refused, 1 privileged | about 6 s |
 
-The Casa App Store shows only a few icons, because most of its icons are SVG. Homedroid
-shows PNG, JPEG and WebP icons only; a tile without one shows the app's first letter.
+Homedroid shows PNG, JPEG, WebP and SVG icons, recognised by their content, never by the name a
+store gives. An SVG is drawn as an image only: it runs no script and loads nothing, and opened on
+its own it is served sandboxed. A tile without a usable icon shows the app's first letter. A store
+added before SVG icons were supported gets them on its next **Refresh**.
 
 ### When an import fails
 

@@ -197,7 +197,7 @@ English text as fallback, as the compose API does.
 
 External stores live under the app's files dir, `app-store/<source-id>/`: `source.json` (name,
 url, checkedAt, summary), `apps.json` (the kept apps' metadata), `recipes/<id>.yml` and
-`icons/<id>` (raster only: PNG, JPEG, WebP; SVG is not imported). A refresh writes a new folder
+`icons/<id>` (PNG, JPEG, WebP or SVG by content; an SVG is served with `Content-Security-Policy: sandbox; default-src 'none'` and shown only through `<img>`). A refresh writes a new folder
 and swaps it in atomically, so a failed refresh leaves the old store intact.
 
 ## Approaches considered
@@ -269,3 +269,9 @@ All are the designer's calls; the owner can overrule any of them.
 9. **`port_map` is the published host port** (ruling R17; replaces the pre-selection rule in 5).
    Homedroid pre-selects the Open port as the container port behind that published port, not
    the `port_map` number itself.
+10. **SVG icons are shown** (owner's decision, 2026-12-12). Most icons of the official CasaOS
+    store are SVG. An icon is recognised by its content: an SVG root after at most an XML
+    declaration, comments and a DOCTYPE without an internal subset. It is drawn only through
+    `<img>` (no script, no fetches) and every icon answer carries
+    `Content-Security-Policy: sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'`,
+    so an SVG opened on its own runs nothing on the dashboard's origin.

@@ -72,7 +72,19 @@ class AppStoreTest {
         assertEquals("image/webp", AppStore.sniffIcon(webp))
         assertEquals("image/png", AppStore.sniffIcon(png + ByteArray(StoreSourceCore.MAX_ICON - png.size)))
 
-        assertNull(AppStore.sniffIcon("<svg xmlns=\"http://www.w3.org/2000/svg\"/>".toByteArray()))
+        assertEquals("image/svg+xml", AppStore.sniffIcon("<svg xmlns=\"http://www.w3.org/2000/svg\"/>".toByteArray()))
+        assertEquals("image/svg+xml", AppStore.sniffIcon(("\uFEFF<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- logo -->\n" +
+            "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\">\n" +
+            "<!-- -> not the end -->\n<svg\n viewBox=\"0 0 1 1\"></svg>").toByteArray()))
+        assertNull(AppStore.sniffIcon("<svgx/>".toByteArray()))
+        assertNull(AppStore.sniffIcon("<svg".toByteArray()))
+        assertNull(AppStore.sniffIcon("logo <svg/>".toByteArray()))
+        assertNull(AppStore.sniffIcon("<html><svg/></html>".toByteArray()))
+        assertNull(AppStore.sniffIcon("<!-- unclosed <svg/>".toByteArray()))
+        // An internal DTD subset can declare entities that expand without bound: refused.
+        assertNull(AppStore.sniffIcon("<!DOCTYPE svg [<!ENTITY a \"aaaa\">]><svg>&a;</svg>".toByteArray()))
+        // Linear on hostile input: a quarter MiB of comments before no root still answers at once.
+        assertNull(AppStore.sniffIcon("<!---->".repeat(StoreSourceCore.MAX_ICON / 7).toByteArray()))
         assertNull(AppStore.sniffIcon("<html><script>alert(1)</script></html>".toByteArray()))
         assertNull(AppStore.sniffIcon(png + ByteArray(StoreSourceCore.MAX_ICON + 1 - png.size)))
         assertNull(AppStore.sniffIcon(java.util.Random(7).let { r -> ByteArray(512).also { r.nextBytes(it); it[0] = 0x42 } }))
@@ -81,18 +93,27 @@ class AppStoreTest {
         assertNull(AppStore.sniffIcon(ByteArray(0)))
     }
 
+    @Test fun iconsAreServedSandboxed() {
+        // An SVG opened on its own must not run script on the dashboard's origin, nor fetch anything.
+        val csp = AppStore.ICON_CSP
+        assertTrue(csp, csp.startsWith("sandbox;"))
+        assertTrue(csp, "default-src 'none'" in csp)
+        assertFalse(csp, "script-src" in csp)
+        assertFalse(csp, "allow-scripts" in csp)
+    }
+
     @Test fun stagedNamesAreIndexes() {
         val root = tmp.newFolder("store-root").let { File(it, "app-store") }
         val staged = AppStore.writeStaged(
             root, sid, meta("Evil"),
             listOf(recipe("../evil") to "compose evil", recipe("ok") to "compose ok"),
-            mapOf("../evil" to png, "ok" to "<svg/>".toByteArray()),
+            mapOf("../evil" to png, "ok" to "<html>not an image</html>".toByteArray()),
         )
         assertEquals(root, staged.parentFile)
         assertEquals("compose evil", File(staged, "recipes/0.yml").readText())
         assertEquals("compose ok", File(staged, "recipes/1.yml").readText())
         assertTrue(png.contentEquals(File(staged, "icons/0").readBytes()))
-        // An icon that is not a PNG, JPEG or WebP is not stored.
+        // An icon that is not a PNG, JPEG, WebP or SVG is not stored.
         assertFalse(File(staged, "icons/1").exists())
         val names = tmp.root.walkTopDown().map { it.name }.toList()
         assertFalse(names.any { "evil" in it })
@@ -340,17 +361,17 @@ class AppStoreTest {
         )))
         val live = File(root, indexSid)
         assertTrue(png.contentEquals(File(live, "icons/0").readBytes()))
-        // The refresh: a's icon misses the deadline, b's is new, c's is now an SVG, and d is new without one.
+        // The refresh: a's icon misses the deadline, b's is new, c's is now not an image, and d is new without one.
         val log = ArrayList<String>()
         run(root, FakeNet(mapOf(
             indexUrl to index("d", "a", "b", "c"), at("a.yml") to casa("A"), at("b.yml") to casa("B"), at("c.yml") to casa("C"), at("d.yml") to casa("D"),
-            at("a.png") to AppStore.Late(), at("b.png") to png2, at("c.png") to "<svg/>", at("d.png") to SocketTimeoutException("Read timed out"),
+            at("a.png") to AppStore.Late(), at("b.png") to png2, at("c.png") to "<html>not an image</html>", at("d.png") to SocketTimeoutException("Read timed out"),
         )), refresh = true, log = log)
         assertEquals(listOf("d:D", "a:A", "b:B", "c:C"), listed(root))
         assertFalse("d had no icon to keep", File(live, "icons/0").exists())
         assertTrue("a keeps its icon", png.contentEquals(File(live, "icons/1").readBytes()))
         assertTrue("b gets its new icon", png2.contentEquals(File(live, "icons/2").readBytes()))
-        assertTrue("c keeps its raster icon", jpeg.contentEquals(File(live, "icons/3").readBytes()))
+        assertTrue("c keeps its last good icon", jpeg.contentEquals(File(live, "icons/3").readBytes()))
         assertTrue(log.toString(), log.contains("Icons: 3 of 4, 2 kept from the last copy"))
         // A first import has no copy to keep icons from: an icon past the deadline is left out.
         val other = "https://other.example/index.json"

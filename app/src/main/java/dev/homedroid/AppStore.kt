@@ -90,7 +90,7 @@ class AppStore(private val ctx: Context, private val paths: Paths, private val a
             .put("storeApp", "$source/${recipe.id}"))
     }
 
-    /** Raster icons only, by their bytes, never by a name or a type the store gave. */
+    /** Icons by their bytes ([sniffIcon]), never by a name or a type the store gave. */
     private fun icon(source: String, id: String): Response {
         val bytes = when {
             source == OWN -> if (own().none { it.recipe.id == id }) null else try {
@@ -107,7 +107,7 @@ class AppStore(private val ctx: Context, private val paths: Paths, private val a
         }
         val type = bytes?.let(::sniffIcon) ?: return error(404, "store_app_missing", "No icon")
         // Http sends X-Content-Type-Options: nosniff with every answer, this one included.
-        return Response(200, bytes, type, mapOf("Cache-Control" to "max-age=86400"))
+        return Response(200, bytes, type, mapOf("Cache-Control" to "max-age=86400", "Content-Security-Policy" to ICON_CSP))
     }
 
     /** One app's recipe and compose text, or null. */
@@ -382,16 +382,47 @@ class AppStore(private val ctx: Context, private val paths: Paths, private val a
             true
         }
 
-        /** `image/png`, `image/jpeg` or `image/webp` by the first bytes, for at most [StoreSourceCore.MAX_ICON] bytes; else null. */
+        /**
+         * `image/png`, `image/jpeg`, `image/webp` or `image/svg+xml` by the content, for at most [StoreSourceCore.MAX_ICON]
+         * bytes; else null. An SVG is only ever shown through `<img>` (no script, no fetches) and served under [ICON_CSP].
+         */
         fun sniffIcon(bytes: ByteArray): String? {
             if (bytes.size > StoreSourceCore.MAX_ICON) return null
             return when {
                 bytes.startsWith(PNG) -> "image/png"
                 bytes.startsWith(JPEG) -> "image/jpeg"
                 bytes.startsWith(RIFF) && bytes.startsWith(WEBP, 8) -> "image/webp"
+                isSvg(String(bytes, Charsets.UTF_8)) -> "image/svg+xml"
                 else -> null
             }
         }
+
+        /** Every icon answer: a store's SVG opened on its own runs no script on this origin and fetches nothing. */
+        const val ICON_CSP = "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"
+
+        /**
+         * The root element is `<svg`, after at most an XML declaration, comments, whitespace and a DOCTYPE without an
+         * internal subset (whose entities could expand without bound). One linear pass, no regex backtracking.
+         */
+        private fun isSvg(text: String): Boolean {
+            val s = text.removePrefix("\uFEFF")
+            var i = 0
+            while (true) {
+                while (i < s.length && s[i].isWhitespace()) i++
+                i = when {
+                    s.startsWith("<?xml", i) -> s.indexOf("?>", i).takeIf { it >= 0 }?.plus(2) ?: return false
+                    s.startsWith("<!--", i) -> s.indexOf("-->", i + 4).takeIf { it >= 0 }?.plus(3) ?: return false
+                    s.startsWith("<!DOCTYPE", i) -> {
+                        val end = s.indexOf('>', i)
+                        if (end < 0 || s.hasChar('[', i, end)) return false
+                        end + 1
+                    }
+                    else -> return s.startsWith("<svg", i) && i + 4 < s.length && s[i + 4].let { it.isWhitespace() || it == '>' || it == '/' }
+                }
+            }
+        }
+
+        private fun String.hasChar(c: Char, from: Int, until: Int): Boolean = (from until until).any { this[it] == c }
 
         private val PNG = intArrayOf(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
         private val JPEG = intArrayOf(0xff, 0xd8, 0xff)
