@@ -332,6 +332,12 @@ class StoreSourceCoreTest {
         assertEquals("store_too_big", code(gzipOf(e + ByteArray(2048))))
     }
 
+    @Test fun paxLengthOverflow() {
+        for (rec in listOf("6 a=b\n2147483647 x=y\n", "2147483647 a=b\n", "-5 a=b\n", "99999999999 a=b\n", "3 \n", "7 =x\n\n")) {
+            assertEquals(rec, "store_not_casaos", code(tgz { entry("p", 'x', rec.toByteArray()) }))
+        }
+    }
+
     // ---- Summary ----
 
     @Test fun summaryJson() {

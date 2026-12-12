@@ -181,6 +181,9 @@ object StoreSourceCore {
             throw Invalid(NOT_CASAOS)
         } catch (e: EOFException) {
             throw Invalid(NOT_CASAOS)
+        } catch (e: RuntimeException) {
+            // malformed header or pax input must never escape as an unclassified exception; stream IOExceptions still propagate
+            throw Invalid(NOT_CASAOS)
         }
         if (recipes.isEmpty() && tooBig.isEmpty()) throw Invalid(EMPTY)
         return Archive(recipes, tooBig)
@@ -255,7 +258,7 @@ object StoreSourceCore {
             var sp = pos
             while (sp < b.size && b[sp] != ' '.code.toByte()) sp++
             val len = String(b, pos, sp - pos, Charsets.US_ASCII).toIntOrNull()
-            if (sp >= b.size || len == null || len < sp - pos + 3 || pos + len > b.size || b[pos + len - 1] != '\n'.code.toByte()) {
+            if (sp >= b.size || len == null || len < sp - pos + 3 || len > b.size - pos || b[pos + len - 1] != '\n'.code.toByte()) {
                 throw Invalid(NOT_CASAOS)
             }
             val rec = String(b, sp + 1, pos + len - 1 - (sp + 1), Charsets.UTF_8)
