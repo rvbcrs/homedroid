@@ -1,7 +1,7 @@
 name: gitea
 services:
   server:
-    image: docker.gitea.com/gitea:28
+    image: docker.gitea.com/gitea:28.4.0
     environment:
       USER_UID: $PUID
       USER_GID: $PGID
@@ -22,7 +22,7 @@ services:
       - db
 
   db:
-    image: postgres:18
+    image: postgres:18.7
     environment:
       POSTGRES_USER: gitea
       POSTGRES_PASSWORD: "{{secret}}"

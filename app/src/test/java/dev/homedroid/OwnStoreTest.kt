@@ -37,15 +37,16 @@ class OwnStoreTest {
         }
     }
 
-    @Test fun everyImageHasAnExplicitVersion() {
+    /** A Tested record covers the image that ran: a full version tag (`2.5.13`, not `2` or `latest`) or a digest. */
+    @Test fun everyImageIsPinnedToAFullVersion() {
         val image = Regex("""^\s*image:\s*["']?([^"'\s#]+)""", RegexOption.MULTILINE)
         for ((id, compose) in recipes()) {
             val refs = image.findAll(compose).map { it.groupValues[1] }.toList()
             assertFalse("$id: no image", refs.isEmpty())
             for (ref in refs) {
+                if ('@' in ref) continue
                 val tag = ref.substringAfterLast('/').substringAfter(':', "")
-                assertTrue("$id: $ref has no tag", tag.isNotEmpty() || '@' in ref)
-                assertFalse("$id: $ref follows latest", tag == "latest")
+                assertTrue("$id: $ref has no full version tag", '.' in tag)
             }
         }
     }
