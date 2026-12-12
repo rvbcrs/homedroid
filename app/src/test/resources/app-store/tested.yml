@@ -1,0 +1,35 @@
+name: tested
+services:
+  tested:
+    image: example/tested:1.0.0
+    restart: unless-stopped
+    ports:
+      - target: 8082
+        published: "8082"
+        protocol: tcp
+    volumes:
+      - type: bind
+        source: /DATA/AppData/$AppID/config
+        target: /config
+    environment:
+      - PUID=$PUID
+      - PGID=$PGID
+      - TZ=$TZ
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: tested
+  category: Utilities
+  icon: icon.png
+  tagline:
+    en_us: A tested app.
+  title:
+    en_us: Tested
+  port_map: "8082"
+x-homedroid:
+  tested: 2026-12-12
+  abis:
+    - arm64-v8a
+  device: Pixel 7
+  notes: Runs fine.

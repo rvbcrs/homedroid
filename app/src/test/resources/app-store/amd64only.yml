@@ -1,0 +1,27 @@
+name: amd64only
+services:
+  amd64only:
+    image: example/amd64only:1.0.0
+    restart: unless-stopped
+    ports:
+      - target: 8080
+        published: "8080"
+        protocol: tcp
+    volumes:
+      - type: bind
+        source: /DATA/AppData/$AppID/config
+        target: /config
+    environment:
+      - PUID=$PUID
+      - PGID=$PGID
+      - TZ=$TZ
+x-casaos:
+  architectures:
+    - amd64
+  main: amd64only
+  category: Utilities
+  tagline:
+    en_us: Only for amd64.
+  title:
+    en_us: Amd64 Only
+  port_map: "8080"

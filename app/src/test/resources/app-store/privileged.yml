@@ -1,0 +1,29 @@
+name: privileged
+services:
+  privileged:
+    image: example/privileged:1.0.0
+    privileged: true
+    restart: unless-stopped
+    ports:
+      - target: 8081
+        published: "8081"
+        protocol: tcp
+    volumes:
+      - type: bind
+        source: /DATA/AppData/$AppID/config
+        target: /config
+    environment:
+      - PUID=$PUID
+      - PGID=$PGID
+      - TZ=$TZ
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: privileged
+  category: Utilities
+  tagline:
+    en_us: Wants full host access.
+  title:
+    en_us: Privileged
+  port_map: "8081"

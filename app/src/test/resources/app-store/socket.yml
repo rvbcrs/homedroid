@@ -1,0 +1,31 @@
+name: socket
+services:
+  socket:
+    image: example/socket:1.0.0
+    restart: unless-stopped
+    ports:
+      - target: 9000
+        published: "9000"
+        protocol: tcp
+    volumes:
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+      - type: bind
+        source: /DATA/AppData/$AppID/data
+        target: /data
+    environment:
+      - PUID=$PUID
+      - PGID=$PGID
+      - TZ=$TZ
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: socket
+  category: Utilities
+  tagline:
+    en_us: Talks to the Docker daemon.
+  title:
+    en_us: Socket
+  port_map: "9000"

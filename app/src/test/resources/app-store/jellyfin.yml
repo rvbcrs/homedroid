@@ -1,0 +1,37 @@
+name: jellyfin
+services:
+  jellyfin:
+    image: jellyfin/jellyfin:10.9.11
+    restart: unless-stopped
+    ports:
+      - target: 8096
+        published: "8097"
+        protocol: tcp
+    volumes:
+      - type: bind
+        source: /DATA/AppData/$AppID/config
+        target: /config
+      - type: bind
+        source: /DATA/Media
+        target: /media
+    environment:
+      - PUID=$PUID
+      - PGID=$PGID
+      - TZ=$TZ
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: jellyfin
+  author: CasaOS Team
+  category: Media
+  description:
+    en_us: The volunteer-built media system.
+  icon: https://cdn.jsdelivr.net/gh/IceWhaleTech/CasaOS-AppStore@main/Apps/Jellyfin/icon.png
+  tagline:
+    en_us: Free software media system.
+    zh_cn: 自由软件媒体系统
+  title:
+    en_us: Jellyfin
+    zh_cn: Jellyfin 媒体
+  port_map: "8097"
