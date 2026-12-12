@@ -1026,6 +1026,21 @@ test('adding a store runs a job and lists its apps', async t => {
   assert.equal((await f.request(`store/icon/${added.id}/${external[1].id}`)).status, 404);
   assert.equal((await f.request('store/icon/homedroid/gitea')).status, 404);
 });
+test('a store import that fails ends its job with a code and adds nothing', async t => {
+  const f = await fixture(t);
+  const url = 'https://example.com/nope.zip';
+  const add = await f.request('store/sources', 'POST', {url});
+  assert.deepEqual([add.status, add.data], [202, {ok: true}]);
+  const job = await f.waitFor('job', j => !j.running);
+  // As AppStore.ImportError.text: the code the dashboard translates, then the English text the log keeps.
+  assert.equal(job.error, 'store_not_casaos: This address does not hold a CasaOS app store (HTTP 404 from example.com)');
+  assert.equal(job.title, 'Importing app store example.com');
+  assert.ok(job.log.some(l => l.includes(url)));
+  assert.equal((await f.request('modules')).data.job.error, job.error);
+  assert.deepEqual((await f.request('store')).data.sources.map(s => s.id), ['homedroid']);
+  // The same address can be tried again: nothing was kept.
+  assert.equal((await f.request('store/sources', 'POST', {url})).status, 202);
+});
 test('duplicate and bad urls are refused', async t => {
   const f = await fixture(t);
   for (const url of ['http://example.com/a.tar.gz', 'ftp://example.com/a', 'not a url', '', 5, undefined]) {
@@ -1079,6 +1094,10 @@ test('store app gives compose and env, and an added module keeps storeApp', asyn
   assert.equal(made.status, 200);
   await f.waitFor('job', j => !j.running);
   assert.equal((await f.request(`modules/custom/${made.data.id}`)).data.storeApp, 'homedroid/uptime-kuma');
+  // The polled module row carries it too (Dashboard.kt), so the Installed tile finds the module; other rows have none.
+  const rows = (await f.request('modules')).data.apps;
+  assert.equal(rows.find(m => m.id === made.data.id).storeApp, 'homedroid/uptime-kuma');
+  assert.ok(rows.filter(m => m.id !== made.data.id).every(m => !('storeApp' in m)));
   const apps = (await f.request('store')).data.apps;
   assert.deepEqual(apps.filter(a => a.installed).map(a => a.id), ['uptime-kuma']);
   // Deleting the module marks it not installed again.

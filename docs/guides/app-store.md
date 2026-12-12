@@ -83,6 +83,14 @@ Measured on an Android 13 arm64-v8a emulator, 2026-12-12:
 The Casa App Store shows only a few icons, because most of its icons are SVG. Homedroid
 shows PNG, JPEG and WebP icons only; a tile without one shows the app's first letter.
 
+### When an import fails
+
+The job box says why, in the page's language; **Show log** keeps the details in English.
+An address that answers with an HTTP error, such as a mistyped repository, is reported as
+not a CasaOS app store. A connection that fails or drops is reported as a network error. A
+failed refresh keeps the store's previous copy listed and usable. A refresh that cannot fetch
+an app's icon in time keeps the icon that app had.
+
 ### Limits
 
 | What | Limit |
@@ -119,6 +127,9 @@ variables CasaOS recipes expect:
 Paths under `/DATA/AppData/...` are moved into the module's own data folder. A variable the
 recipe uses beyond these stays unset and shows up in the report, as with any pasted compose
 file. You can edit the `.env` before installing.
+
+The module name is the store's title, cut to 40 characters, the longest name a module can
+have. You can change it before installing.
 
 A CasaOS recipe's `port_map` is the **published host port**. Homedroid pre-selects the
 **Open** button's port as the container port behind that published port. Without a

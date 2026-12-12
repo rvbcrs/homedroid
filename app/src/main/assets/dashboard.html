@@ -1494,7 +1494,7 @@ html[data-skin^="el-capitane"] * { scrollbar-width: thin; scrollbar-color: color
         </div>
         <div class="grid" id="modApps"></div>
       </div>
-      <div id="modStoreView" class="hidden"><div id="storeBar"></div><div id="storeGrid"></div></div>
+      <div id="modStoreView" class="hidden"><div id="storeNotice"></div><div id="storeBar"></div><div id="storeGrid"></div></div>
     </section>
 
     <section data-view="settings" class="hidden">
@@ -3555,8 +3555,10 @@ const customModuleCopy = {
     errStoreLimit: 'You can add up to 20 stores.',
     errStoreMissing: 'This store is no longer on the phone.',
     errStoreAppMissing: 'This app is no longer in the store.',
-    errStoreAppBad: 'The store app this module comes from is not valid',
+    errStoreAppBad: 'The store app this module comes from is not valid.',
     errStoreNetwork: 'Could not reach the store. Check the connection and try again.',
+    errStoreFailed: 'The store could not be imported. The log has the details.',
+    storeLoadFailed: 'Could not load the app store.', storeRetry: 'Try again',
     // Report lines by ComposeCore.CODES code, filled from the line's params.
     composeCodes: {
       yaml_alias: 'An alias names an anchor that is not defined.',
@@ -3716,8 +3718,10 @@ const customModuleCopy = {
     errStoreLimit: 'Você pode adicionar até 20 lojas.',
     errStoreMissing: 'Esta loja não está mais no celular.',
     errStoreAppMissing: 'Este app não está mais na loja.',
-    errStoreAppBad: 'O app da loja de onde este módulo vem não é válido',
+    errStoreAppBad: 'O app da loja de onde este módulo vem não é válido.',
     errStoreNetwork: 'Não foi possível acessar a loja. Verifique a conexão e tente de novo.',
+    errStoreFailed: 'Não foi possível importar a loja. O log tem os detalhes.',
+    storeLoadFailed: 'Não foi possível carregar a loja de apps.', storeRetry: 'Tentar de novo',
     composeCodes: {
       yaml_alias: 'Um alias cita uma âncora que não foi definida.',
       yaml_complex_key: 'Chaves de mapeamento complexas não são aceitas.',
@@ -3877,8 +3881,10 @@ const customModuleCopy = {
     errStoreLimit: 'يمكنك إضافة ما يصل إلى 20 متجرًا.',
     errStoreMissing: 'لم يعد هذا المتجر على الهاتف.',
     errStoreAppMissing: 'لم يعد هذا التطبيق في المتجر.',
-    errStoreAppBad: 'تطبيق المتجر الذي تأتي منه هذه الوحدة غير صالح',
+    errStoreAppBad: 'تطبيق المتجر الذي تأتي منه هذه الوحدة غير صالح.',
     errStoreNetwork: 'تعذّر الوصول إلى المتجر. تحقّق من الاتصال وحاول مرة أخرى.',
+    errStoreFailed: 'تعذّر استيراد المتجر. يحتوي السجل على التفاصيل.',
+    storeLoadFailed: 'تعذّر تحميل متجر التطبيقات.', storeRetry: 'حاول مرة أخرى',
     composeCodes: {
       yaml_alias: 'يشير اسم مستعار (alias) إلى مرساة (anchor) غير معرّفة.',
       yaml_complex_key: 'مفاتيح الربط المعقدة غير مدعومة.',
@@ -3963,7 +3969,7 @@ const CUSTOM_ERRORS = {ref_bad: 'errRefBad', ref_floating: 'errRefFloating', no_
   // The store calls (AppStore.kt) and the store app a compose module records.
   store_url_bad: 'errStoreUrlBad', store_too_big: 'errStoreTooBig', store_not_casaos: 'errStoreNotCasaos', store_empty: 'errStoreEmpty',
   store_duplicate: 'errStoreDuplicate', store_limit: 'errStoreLimit', store_missing: 'errStoreMissing', store_app_missing: 'errStoreAppMissing',
-  store_app_bad: 'errStoreAppBad', store_network: 'errStoreNetwork'};
+  store_app_bad: 'errStoreAppBad', store_network: 'errStoreNetwork', store_failed: 'errStoreFailed'};
 /** Who holds a refused port when it is not a module or deployment name (CustomAppsCore.OWNER_*). */
 const CUSTOM_PORT_OWNERS = {builtin: 'ownerBuiltin', homedroid: 'ownerHomedroid', phone: 'ownerPhone'};
 const CUSTOM_WARNINGS = {no_port: 'warnNoPort', many_ports: 'warnManyPorts', low_port: 'warnLowPort',
@@ -4298,6 +4304,8 @@ async function customModuleDialog(id, preset) {
         } else {
           // A module made from a store tile remembers where it came from, so the tile reads Installed.
           await api('modules/custom', {method: 'POST', body: {...body, ...(preset?.storeApp ? {storeApp: preset.storeApp} : {})}, at});
+          // The store page loads again now (the tile reads Installed) and once the install job is seen to end.
+          if (preset?.storeApp) storeAwaitJob();
           finish(customFill(copy.adding, {name: body.name}));
         }
       } catch (x) {
@@ -4439,25 +4447,42 @@ function scrollToStoreModule() {
   const key = appStore.scrollTo;
   if (!key) return;
   appStore.scrollTo = null;
-  const x = modules.apps.find(m => m.storeApp === key) || modules.apps.find(m => m.name === appStore.scrollName);
+  const x = modules.apps.find(m => m.storeApp === key);
   if (x) $(`[data-mod-id="${String(x.id).replace(/["\\]/g, '\\$&')}"]`)?.scrollIntoView({block: 'center'});
 }
 async function renderModules() {
   const targetNode = node, check = modCheckedNode !== targetNode;
   modules = await api('modules' + (check ? '?check=1' : ''));
   modCheckedNode = targetNode;
-  renderJob(modules.job, $('#jobBox'));
+  renderJob(storeJobView(modules.job), $('#jobBox'));
   setHTML($('#modTabs'), modTabsHtml());
   const onStore = modSub === 'store';
   $('#modListView').classList.toggle('hidden', onStore);
   $('#modStoreView').classList.toggle('hidden', !onStore);
   if (onStore) await renderStore(); else drawModuleList();
 }
-// The App store tab of the Modules page (#modules/store). The phone lists it from disk, so GET store
-// is asked once per visit and again when a job finishes (an Add or Refresh), never by the 5 s poll.
+/**
+ * The job box's copy of [job]: a store import's error (AppStore.ImportError, "store_…: English text") in the page's
+ * language. The English text stays in the job's log; any other error is shown as the phone wrote it.
+ */
+function storeJobView(job) {
+  const code = /^(store_[a-z_]+): /.exec(job?.error ?? '')?.[1];
+  if (!code || !CUSTOM_ERRORS[code]) return job;
+  return {...job, error: customErrorText({code, message: job.error}, customModuleCopy[moduleConnectionLocale()])};
+}
+// The App store tab of the Modules page (#modules/store). The phone lists it from disk, so GET store is asked
+// once per visit, when a job ends, for a few polls after the user starts one (Add store, Refresh, a tile's Add:
+// the job may begin after the next poll or end before it), and on Try again. A load that failed is asked again
+// only by the user (Try again, a new visit, the Sources dialog), never by the 5 s poll.
 // Titles, taglines, categories and store names are the stores' own text: always through esc(), never translated.
 let modSub = '';
-const appStore = {node: undefined, data: null, fresh: true, running: false, q: '', category: '', source: '', scrollTo: null, scrollName: ''};
+const appStore = {node: undefined, data: null, error: null, fresh: true, running: false, awaitJob: 0, q: '', category: '', source: '', scrollTo: null};
+/** How many polls a started job is waited for before it is seen running. */
+const STORE_AWAIT_POLLS = 3;
+/** The user started a job that changes the store: load it now, and again on each poll until the job is seen running. */
+function storeAwaitJob() { Object.assign(appStore, {fresh: true, awaitJob: STORE_AWAIT_POLLS}); }
+/** Try again, on a store page that failed to load. */
+function storeRetry() { appStore.fresh = true; refresh(); }
 /** The sub-page of the Modules route (route() passes rest[0]); a new visit to the store loads it again. */
 function modRoute(sub) {
   const next = sub === 'store' ? 'store' : '';
@@ -4473,25 +4498,38 @@ function modTabsHtml() {
 }
 async function renderStore() {
   const running = !!modules.job?.running;
-  if (appStore.running && !running) appStore.fresh = true;
+  if (appStore.node !== node) Object.assign(appStore, {node, data: null, error: null, fresh: true, awaitJob: 0, q: '', category: '', source: ''});
+  // After a failed load only the user asks again.
+  if (!appStore.error) {
+    if (appStore.running && !running) appStore.fresh = true;
+    if (appStore.awaitJob > 0) {
+      // Seen running: its end reloads the store, as above. Not seen yet: it may not have begun, or already ended.
+      if (running) appStore.awaitJob = 0;
+      else { appStore.awaitJob--; appStore.fresh = true; }
+    }
+  }
   appStore.running = running;
-  if (appStore.node !== node) Object.assign(appStore, {node, data: null, fresh: true, q: '', category: '', source: ''});
-  if (appStore.fresh || !appStore.data) {
+  if (appStore.fresh) {
     appStore.fresh = false;
     const target = node;
     try {
       const data = await api('store');
       if (target !== node) return;
-      appStore.data = data;
-    } catch (e) { appStore.fresh = true; throw e; }
+      Object.assign(appStore, {data, error: null});
+    } catch (e) {
+      if (target !== node) return;
+      Object.assign(appStore, {error: e, awaitJob: 0});
+    }
   }
   drawStore();
 }
 function drawStore() {
-  const locale = moduleConnectionLocale(), view = $('#modStoreView');
+  const locale = moduleConnectionLocale(), copy = customModuleCopy[locale], view = $('#modStoreView'), e = appStore.error;
   view.lang = locale; view.dir = locale === 'ar' ? 'rtl' : 'ltr';
-  setHTML($('#storeBar'), storeBarHtml());
-  setHTML($('#storeGrid'), storeGridHtml());
+  setHTML($('#storeNotice'), e ? `<div class="notice bad wrap" role="alert">${icon('alert')}<span>${esc(copy.storeLoadFailed)} ${esc(customErrorText(e, copy))}</span>
+    <button type="button" class="btn sm" data-act="storeRetry">${esc(copy.storeRetry)}</button></div>` : '');
+  setHTML($('#storeBar'), appStore.data ? storeBarHtml() : '');
+  setHTML($('#storeGrid'), appStore.data ? storeGridHtml() : '');
 }
 /** A filter changed: only the tiles are drawn again, so the search box keeps its focus. */
 function storeFilter(kind, value) {
@@ -4533,15 +4571,23 @@ function storeTileHtml(a, sources, copy) {
 }
 /** An icon the phone does not have: the avatar shows the app's first letter instead. */
 function storeIconFallback(img) { if (img.parentElement) img.parentElement.textContent = img.dataset.letter || '?'; }
+/** The longest module name the phone takes (CustomAppsCore.MAX_NAME); a store title may be up to 100 characters. */
+const STORE_NAME_MAX = 40;
+/** A store title as a module name: at most STORE_NAME_MAX UTF-16 units, never half a character. */
+function storeModuleName(title) {
+  let name = '';
+  for (const ch of String(title ?? '').trim()) { if (name.length + ch.length > STORE_NAME_MAX) break; name += ch; }
+  return name.trim();
+}
 /** A tile: an installed app goes to its module card, any other opens Add on the Compose tab, filled in and checked. */
 async function storeOpenApp(source, id) {
   const locale = moduleConnectionLocale(), copy = customModuleCopy[locale], at = node;
   const key = `${source}/${id}`, app = appStore.data?.apps.find(a => a.source === source && a.id === id);
-  if (app?.installed) { Object.assign(appStore, {scrollTo: key, scrollName: app.title}); location.hash = hashOf('modules'); return; }
+  if (app?.installed) { appStore.scrollTo = key; location.hash = hashOf('modules'); return; }
   let r;
   try { r = await api(`store/app/${encodeURIComponent(source)}/${encodeURIComponent(id)}`, {at}); }
   catch (e) { toast(customErrorText(e, copy), true); return; }
-  await customModuleDialog(undefined, {storeApp: key, name: r.title, compose: r.compose, files: r.files || {}, portMap: r.portMap ?? undefined});
+  await customModuleDialog(undefined, {storeApp: key, name: storeModuleName(r.title), compose: r.compose, files: r.files || {}, portMap: r.portMap ?? undefined});
 }
 /** The stores of the Sources dialog's suggestions: only text until the user presses Add store. */
 const STORE_SUGGESTIONS = [
@@ -4605,7 +4651,7 @@ async function storeSourcesDialog() {
     clearError();
     try { await api(path, {...options, at}); } catch (x) { if (!closed) showError(x); return; }
     if (!closed) dlg.close('ok');
-    appStore.fresh = true; toast(message); refresh();
+    storeAwaitJob(); toast(message); refresh();
   };
   form.onclick = async e => {
     const b = e.target.closest?.('[data-store-act]');
@@ -6302,6 +6348,7 @@ const ACT = {
   mcSettings: () => minecraftSettings(),
   addCustomMod: () => customModuleDialog(),
   storeApp: b => storeOpenApp(b.dataset.source, b.dataset.id),
+  storeRetry: () => storeRetry(),
   storeSources: () => storeSourcesDialog(),
   editCustomMod: b => customModuleDialog(b.dataset.id),
   deleteCustomMod: b => customModuleDelete(findMod(b.dataset.id)),

@@ -92,7 +92,7 @@ const refusal = (code, message, status = 400) => Object.assign(new Error(message
 
 /** Runs the sliced script in a node:vm context and returns its bindings plus the recorded calls. */
 function load(overrides = {}) {
-  const calls = [], toasts = [], refreshes = [], asked = [], els = {}, scrolled = [];
+  const calls = [], toasts = [], refreshes = [], asked = [], els = {}, scrolled = [], jobBoxes = [];
   const p = overrides.phone || phone();
   const form = fakeForm();
   const dialogClasses = new Set();
@@ -105,7 +105,7 @@ function load(overrides = {}) {
   const ctx = vm.createContext({
     navigator: {language: overrides.language || 'en'}, narrowScreen: {matches: false}, location,
     document: {createElement: () => element(), body: {append() {}}},
-    GUIDES: {}, setHTML: (el, h) => { if (el._html === h) return false; el._html = h; el.innerHTML = h; return true; }, renderJob() {}, tailscaleInfo: () => '',
+    GUIDES: {}, setHTML: (el, h) => { if (el._html === h) return false; el._html = h; el.innerHTML = h; return true; }, renderJob: job => { jobBoxes.push(job); }, tailscaleInfo: () => '',
     node: overrides.node ?? null, apiBase: () => (overrides.node ? `/api/nodes/${overrides.node}/` : '/api/'),
     hashOf: (...parts) => '#' + parts.map(x => encodeURIComponent(x)).join('/'),
     $: sel => form.bySel[sel] ?? (sel === '#modal' ? dialog : sel === '#modalForm' ? form : at(sel)),
@@ -125,9 +125,9 @@ function load(overrides = {}) {
     },
   });
   vm.runInContext(`${script}\nmodules = {core: [], apps: [], job: {running: false}};\nthis.__M = {customModuleCopy, customErrorText, customModuleDialog, renderModules, modRoute, storeFilter,
-    storeOpenApp, storeSourcesDialog, drawModuleList, modTabsHtml, STORE_SUGGESTIONS, get appStore() { return appStore; }};`, ctx);
+    storeOpenApp, storeSourcesDialog, drawModuleList, modTabsHtml, storeRetry, storeModuleName, STORE_SUGGESTIONS, CUSTOM_ERRORS, get appStore() { return appStore; }};`, ctx);
   ctx.ask = async opts => { asked.push(opts); return overrides.confirm === false ? null : {checks: [], value: ''}; };
-  return {...ctx.__M, calls, toasts, refreshes, asked, els, scrolled, form, dialog, dialogClasses, location, phone: p, ctx,
+  return {...ctx.__M, calls, toasts, refreshes, asked, els, scrolled, jobBoxes, form, dialog, dialogClasses, location, phone: p, ctx,
     setJob: j => { job = j; }, setModules: m => { ctx.__m = m; vm.runInContext('modules = this.__m', ctx); }, at};
 }
 const type = (el, value) => { el.value = value; el.oninput?.(); };
@@ -353,13 +353,26 @@ test('an installed tile goes to its module card', async () => {
   assert.equal(t.location.hash, '#modules');
   assert.equal(t.dialog.open, false);
   assert.equal(t.calls.length, before, 'no recipe is fetched for an installed app');
-  // The card is found by the store app the module came from, else by name, and scrolled to once the list is drawn.
+  // The card is found by the store app the module came from (the phone's module rows carry it), never by name,
+  // and scrolled to once the list is drawn. A module named like the app but made from pasted text is not it.
   t.modRoute('');
-  t.setModules({core: [], apps: [{id: 'custom-uptime', name: 'Uptime Kuma', storeApp: 'homedroid/uptime-kuma', state: 'running', installed: true, enabled: true, custom: true, image: 'x', size: '', port: 3001}], job: {running: false}});
+  const row = (id, name, extra = {}) => ({id, name, state: 'running', installed: true, enabled: true, custom: true, compose: true, size: '', port: 3001, ...extra});
+  t.setModules({core: [], apps: [row('custom-pasted', 'Uptime Kuma'), row('custom-mine', 'My monitor', {storeApp: 'homedroid/uptime-kuma'})], job: {running: false}});
   t.drawModuleList();
-  assert.deepEqual(t.scrolled, ['[data-mod-id="custom-uptime"]']);
+  assert.deepEqual(t.scrolled, ['[data-mod-id="custom-mine"]']);
   t.drawModuleList();
   assert.equal(t.scrolled.length, 1, 'scrolls once');
+  // Without a row that holds the store app nothing is scrolled to, also when a name matches.
+  const other = load();
+  other.phone.apps.push({def: {storeApp: 'homedroid/vaultwarden'}});
+  other.modRoute('store');
+  await other.renderModules();
+  await other.storeOpenApp('homedroid', 'vaultwarden');
+  other.modRoute('');
+  other.setModules({core: [], apps: [row('custom-vault', 'Vaultwarden')], job: {running: false}});
+  other.drawModuleList();
+  assert.deepEqual(other.scrolled, []);
+  assert.equal(other.appStore.scrollTo, null, 'asked once');
 });
 
 test('sources dialog adds, refreshes and removes a store', async () => {
@@ -368,7 +381,6 @@ test('sources dialog adds, refreshes and removes a store', async () => {
   await t.storeSourcesDialog();
   assert.equal(t.calls[0].path, 'store');
   assert.ok(t.dialog.open);
-  assert.ok(t.dialogClasses.has('wide') || true);
   // Only the own store: a row without buttons, and the Add field.
   assert.ok(t.form.innerHTML.includes(esc(copy.sourceOwn)));
   assert.equal(t.form.buttons.filter(b => ['refresh', 'remove'].includes(b.attrs['data-store-act'])).length, 0);
@@ -563,6 +575,209 @@ test('arabic store page and dialog are right to left', async () => {
   assert.ok(t.form.innerHTML.includes(esc(t.customModuleCopy.ar.sourcesTitle)));
 });
 
+test('a failed store import shows its error in the page language', async () => {
+  // The phone's job error is "<code>: <English text>" (AppStore.ImportError.text); the mock's failing import sends the same.
+  const failed = F.storeImportError('https://example.com/nope.zip');
+  assert.match(failed, /^store_not_casaos: /);
+  for (const locale of LOCALES) {
+    const t = load({language: locale});
+    const copy = t.customModuleCopy[locale];
+    const job = {running: false, title: 'Importing app store example.com', error: failed, log: ['Downloading https://example.com/nope.zip', `── failed: ${failed}`]};
+    for (const onStore of [true, false]) {
+      t.modRoute(onStore ? 'store' : '');
+      t.setJob(job);
+      await t.renderModules();
+      const shown = t.jobBoxes.at(-1);
+      assert.equal(shown.error, copy.errStoreNotCasaos, `${locale} ${onStore ? 'store' : 'list'}`);
+      // The rest of the job is the phone's: title, state and the English log with the details.
+      assert.deepEqual([shown.title, shown.running, shown.log], [job.title, false, job.log]);
+    }
+    assert.equal(job.error, failed, 'the polled job is not changed');
+    for (const [code, key] of [['store_too_big', 'errStoreTooBig'], ['store_empty', 'errStoreEmpty'], ['store_network', 'errStoreNetwork'],
+      ['store_failed', 'errStoreFailed'], ['store_missing', 'errStoreMissing'], ['store_limit', 'errStoreLimit'], ['store_url_bad', 'errStoreUrlBad']]) {
+      t.setJob({...job, error: `${code}: English text`});
+      await t.renderModules();
+      assert.equal(t.jobBoxes.at(-1).error, copy[key], `${locale} ${code}`);
+    }
+    // Any other job error, and a store code the page does not know, is shown as the phone wrote it.
+    for (const error of ['exit code 1', 'store_something_new: English text', 'Could not reach store_network', null]) {
+      t.setJob({...job, error});
+      await t.renderModules();
+      assert.equal(t.jobBoxes.at(-1).error, error, String(error));
+    }
+    t.setJob({running: true, title: 'Installing Jellyfin', error: null, log: []});
+    await t.renderModules();
+    assert.equal(t.jobBoxes.at(-1).error, null);
+  }
+});
+
+test('every store error code the phone sends has page copy', () => {
+  // The codes in the phone's store calls and import job: each is a CUSTOM_ERRORS entry with copy in every language.
+  const kotlin = ['AppStore.kt', 'StoreSourceCore.kt', 'ComposeAppsCore.kt', 'ServerService.kt']
+    .map(f => fs.readFileSync(path.join(root, 'app', 'src', 'main', 'java', 'dev', 'homedroid', f), 'utf8')).join('\n');
+  const codes = [...new Set([...kotlin.matchAll(/"(store_[a-z_]+)/g)].map(m => m[1]))].sort();
+  assert.ok(codes.includes('store_failed') && codes.includes('store_not_casaos') && codes.length >= 10, codes.join());
+  const t = load();
+  for (const code of codes) {
+    const key = t.CUSTOM_ERRORS[code];
+    assert.ok(key, `${code} has no CUSTOM_ERRORS entry`);
+    for (const locale of LOCALES) assert.ok(t.customModuleCopy[locale][key], `${locale}.${key}`);
+  }
+});
+
+test('the store page sees a job that ends before the next poll', async () => {
+  // Add store: the import may begin after the poll that follows the 202, and end (about 4 s for CasaOS's store) before the next one.
+  const t = load();
+  t.modRoute('store');
+  await t.renderModules();
+  const pageLoads = () => t.calls.filter(c => c.path === 'store').length;
+  await t.storeSourcesDialog();
+  type(t.form.elements.url, 'https://example.com/bigbear.tar.gz');
+  await submit(t.form);
+  assert.equal(t.calls.at(-1).path, 'store/sources');
+  const before = pageLoads();
+  // The poll right after Add: the job has not begun.
+  await t.renderModules();
+  assert.equal(pageLoads(), before + 1);
+  assert.equal(tiles(grid(t)).length, 3);
+  // The job ran and ended between two polls: the next poll still loads the store, and the new tiles show.
+  const ext = addStore(t.phone);
+  await t.renderModules();
+  assert.equal(pageLoads(), before + 2);
+  assert.ok(tiles(grid(t)).includes(`${ext.source.id}/jellyseerr`));
+  // A few polls only: then the store is asked again only when a job ends or the user asks.
+  for (let i = 0; i < 4; i++) await t.renderModules();
+  assert.equal(pageLoads(), before + 3);
+
+  // A job seen running ends the wait; its end loads the store once.
+  const seen = load();
+  seen.modRoute('store');
+  await seen.renderModules();
+  await seen.storeSourcesDialog();
+  type(seen.form.elements.url, 'https://example.com/bigbear.tar.gz');
+  await submit(seen.form);
+  const at = seen.calls.filter(c => c.path === 'store').length;
+  seen.setJob({running: true, title: 'Importing app store example.com', log: []});
+  await seen.renderModules(); await seen.renderModules(); await seen.renderModules();
+  assert.equal(seen.calls.filter(c => c.path === 'store').length, at + 1, 'the load that follows Add, then none while it runs');
+  seen.setJob({running: false, title: 'Importing app store example.com', log: []});
+  await seen.renderModules(); await seen.renderModules(); await seen.renderModules();
+  assert.equal(seen.calls.filter(c => c.path === 'store').length, at + 2);
+
+  // Refresh waits the same way.
+  const refreshed = load();
+  addStore(refreshed.phone);
+  refreshed.modRoute('store');
+  await refreshed.renderModules();
+  await refreshed.storeSourcesDialog();
+  await press(refreshed.form, 'refresh', {id: refreshed.phone.store.sources[1].id});
+  assert.equal(refreshed.appStore.awaitJob, 3);
+  assert.equal(refreshed.appStore.fresh, true);
+});
+
+test('adding a tile reloads the store, so the tile reads Installed', async () => {
+  // The install job of a tile's Add can also end before the page sees it; the store is loaded again at once.
+  const t = load({api: (pth, o, p) => {
+    if (pth === 'modules/custom' && o.method === 'POST') { p.apps.push({def: {storeApp: o.body.storeApp}}); return {ok: true, id: 'custom-uptimekuma'}; }
+  }});
+  t.modRoute('store');
+  await t.renderModules();
+  await t.storeOpenApp('homedroid', 'uptime-kuma');
+  await t.form.onsubmit({preventDefault() {}, submitter: {value: 'ok'}});
+  assert.equal(t.calls.find(c => c.path === 'modules/custom').options.body.storeApp, 'homedroid/uptime-kuma');
+  assert.deepEqual([t.appStore.fresh, t.appStore.awaitJob], [true, 3]);
+  const before = t.calls.filter(c => c.path === 'store').length;
+  await t.renderModules();
+  assert.equal(t.calls.filter(c => c.path === 'store').length, before + 1);
+  const page = grid(t), i = page.indexOf('data-store-app="homedroid/uptime-kuma"');
+  assert.ok(page.slice(i, page.indexOf('</button>', i)).includes(esc(t.customModuleCopy.en.storeInstalled)));
+  // A pasted compose file, without a store preset, leaves the store page alone.
+  const plain = load();
+  plain.modRoute('store');
+  await plain.renderModules();
+  await plain.customModuleDialog();
+  plain.form.bySel['[data-custom-tab="compose"]'].onclick();
+  type(plain.form.elements.compose, 'services:\n  web:\n    image: nginx:1.27\n');
+  await plain.form.bySel['[data-compose-check]'].onclick();
+  plain.form.elements.modName.value = 'Web';
+  await plain.form.onsubmit({preventDefault() {}, submitter: {value: 'ok'}});
+  const pasted = plain.calls.find(c => c.path === 'modules/custom');
+  assert.ok(pasted && !('storeApp' in pasted.options.body));
+  assert.deepEqual([plain.appStore.fresh, plain.appStore.awaitJob], [false, 0]);
+});
+
+test('a failed store load is asked again only by the user', async () => {
+  for (const locale of LOCALES) {
+    let down = true;
+    const t = load({language: locale, api: pth => { if (pth === 'store' && down) throw Object.assign(new Error('Phone is offline or unreachable'), {status: 502}); }});
+    const copy = t.customModuleCopy[locale];
+    const storeLoads = () => t.calls.filter(c => c.path === 'store').length;
+    t.modRoute('store');
+    await t.renderModules();
+    assert.equal(storeLoads(), 1);
+    // The page says so, in its language, with Try again; it does not throw into the poll.
+    const notice = t.els['#storeNotice'].innerHTML;
+    assert.match(notice, /role="alert"/);
+    assert.ok(notice.includes(esc(copy.storeLoadFailed)) && notice.includes('Phone is offline or unreachable'), notice);
+    assert.match(notice, new RegExp(`data-act="storeRetry">${esc(copy.storeRetry)}</button>`));
+    assert.equal(t.els['#storeGrid'].innerHTML, '');
+    // The 5 s poll, a job that ends and the wait after a started job do not ask again.
+    for (let i = 0; i < 3; i++) await t.renderModules();
+    t.setJob({running: true, title: 'x', log: []}); await t.renderModules();
+    t.setJob({running: false, title: 'x', log: []}); await t.renderModules();
+    Object.assign(t.appStore, {awaitJob: 3}); await t.renderModules();
+    assert.equal(storeLoads(), 1);
+    // Try again asks once more; still failing, the notice stays.
+    t.storeRetry();
+    assert.equal(t.refreshes.length, 1);
+    await t.renderModules();
+    assert.equal(storeLoads(), 2);
+    await t.renderModules();
+    assert.equal(storeLoads(), 2);
+    // A new visit asks again; this time the phone answers, the notice goes and the tiles show.
+    down = false;
+    t.modRoute(''); t.modRoute('store');
+    await t.renderModules();
+    assert.equal(storeLoads(), 3);
+    assert.equal(t.els['#storeNotice'].innerHTML, '');
+    assert.equal(tiles(grid(t)).length, 3);
+    // Polls after a good load are quiet again, and a job's end loads it once, as before.
+    await t.renderModules();
+    assert.equal(storeLoads(), 3);
+    // A reload that fails keeps the tiles it had and says so.
+    down = true;
+    t.setJob({running: true, title: 'x', log: []}); await t.renderModules();
+    t.setJob({running: false, title: 'x', log: []}); await t.renderModules();
+    assert.equal(storeLoads(), 4);
+    assert.equal(tiles(grid(t)).length, 3);
+    assert.ok(t.els['#storeNotice'].innerHTML.includes(esc(copy.storeLoadFailed)));
+    await t.renderModules(); await t.renderModules();
+    assert.equal(storeLoads(), 4);
+  }
+  // Try again is a page action.
+  assert.match(html, /\n  storeRetry: \(\) => storeRetry\(\),/);
+  assert.match(html, /<div id="modStoreView" class="hidden"><div id="storeNotice"><\/div>/);
+});
+
+test('a long store title fits the module name limit', async () => {
+  // CustomAppsCore.MAX_NAME is 40; a store title may be up to 100 characters (AppStoreCore).
+  assert.match(fs.readFileSync(path.join(root, 'app', 'src', 'main', 'java', 'dev', 'homedroid', 'CustomAppsCore.kt'), 'utf8'), /const val MAX_NAME = 40\b/);
+  const long = 'A very long store title that goes on and on, well past forty characters';
+  const t = load({api: pth => { if (pth === 'store/app/homedroid/uptime-kuma') return {...F.storeAppJson(t.phone, 'homedroid', 'uptime-kuma'), title: long}; }});
+  await t.storeOpenApp('homedroid', 'uptime-kuma');
+  assert.equal(t.form.elements.modName.value, long.slice(0, 40).trim());
+  assert.ok(t.form.elements.modName.value.length <= 40);
+  await t.form.onsubmit({preventDefault() {}, submitter: {value: 'ok'}});
+  const body = t.calls.find(c => c.path === 'modules/custom').options.body;
+  assert.ok(body.name.length <= 40 && long.startsWith(body.name), body.name);
+  // Never half a character, and short titles are kept as they are.
+  assert.equal(t.storeModuleName('a'.repeat(39) + '😀b'), 'a'.repeat(39));
+  assert.equal(t.storeModuleName('😀'.repeat(25)), '😀'.repeat(20));
+  assert.equal(t.storeModuleName('  Uptime Kuma  '), 'Uptime Kuma');
+  assert.equal(t.storeModuleName('x'.repeat(40)), 'x'.repeat(40));
+  assert.equal(t.storeModuleName(''), '');
+});
+
 test('every new copy key exists in en, pt-BR and ar', () => {
   const t = load();
   const copy = t.customModuleCopy;
@@ -575,7 +790,7 @@ test('every new copy key exists in en, pt-BR and ar', () => {
     'storeAddHint', 'storeNoResults', 'storeNoApps', 'sourcesTitle', 'sourcesHint', 'sourceOwn', 'sourceApps', 'sourceChecked', 'sourceNever', 'refresh', 'removeStore',
     'removeTitle', 'removeText', 'removed', 'addStore', 'storeUrl', 'storeUrlHint', 'storeUrlPlaceholder', 'suggestions', 'suggestionsHint', 'close', 'storeStarted',
     'refreshStarted', 'storeSummary', 'errStoreUrlBad', 'errStoreTooBig', 'errStoreNotCasaos', 'errStoreEmpty', 'errStoreDuplicate', 'errStoreLimit', 'errStoreMissing',
-    'errStoreAppMissing', 'errStoreAppBad', 'errStoreNetwork'];
+    'errStoreAppMissing', 'errStoreAppBad', 'errStoreNetwork', 'errStoreFailed', 'storeLoadFailed', 'storeRetry'];
   for (const k of NEW) for (const locale of LOCALES) assert.ok(typeof copy[locale][k] === 'string' && copy[locale][k].trim(), `${locale}.${k}`);
   // Same placeholders in every language.
   for (const k of NEW) {
@@ -586,11 +801,13 @@ test('every new copy key exists in en, pt-BR and ar', () => {
   // The error codes of the store calls are translated, in each language, to the page's own text.
   const codes = {store_url_bad: 'errStoreUrlBad', store_too_big: 'errStoreTooBig', store_not_casaos: 'errStoreNotCasaos', store_empty: 'errStoreEmpty',
     store_duplicate: 'errStoreDuplicate', store_limit: 'errStoreLimit', store_missing: 'errStoreMissing', store_app_missing: 'errStoreAppMissing',
-    store_app_bad: 'errStoreAppBad', store_network: 'errStoreNetwork'};
+    store_app_bad: 'errStoreAppBad', store_network: 'errStoreNetwork', store_failed: 'errStoreFailed'};
   for (const locale of LOCALES) for (const [code, key] of Object.entries(codes)) {
     assert.equal(t.customErrorText({code, message: 'English fallback'}, copy[locale]), copy[locale][key], `${locale} ${code}`);
   }
-  assert.equal(copy.en.errStoreAppBad, 'The store app this module comes from is not valid');
+  assert.equal(copy.en.errStoreAppBad, 'The store app this module comes from is not valid.');
+  // Every store error is a sentence: it ends with a full stop in every language.
+  for (const locale of LOCALES) for (const k of Object.keys(copy.en).filter(k => k.startsWith('errStore'))) assert.match(copy[locale][k], /\.$/, `${locale}.${k}`);
   // Own and PT-BR/Arabic copy are real translations, not the English text again.
   for (const k of ['tabStore', 'storeSearch', 'sourcesTitle', 'storeSummary']) for (const locale of ['pt-BR', 'ar']) assert.notEqual(copy[locale][k], copy.en[k], `${locale}.${k}`);
 });

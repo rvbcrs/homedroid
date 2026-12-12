@@ -329,7 +329,7 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800, s
     fail(404, 'no such endpoint');
   }
   /**
-   * The calls under store, as StoreModules.kt answers them: the listing, one app's recipe, icons, and the
+   * The calls under store, as AppStore.kt answers them: the listing, one app's recipe, icons, and the
    * external sources (add and refresh run an import job, delete is at once). Errors carry {error, code}.
    */
   function storeRoute(p, s, method, b, res) {
@@ -352,6 +352,13 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800, s
       if (external.some(x => x.url === url)) refuse(409, 'store_duplicate', 'That store is already added');
       if (external.length >= F.STORE_LIMIT) refuse(409, 'store_limit', `You can add up to ${F.STORE_LIMIT} stores`);
       busy();
+      // An address that holds no store is accepted here and fails in the job, with a code the job box translates.
+      const failed = F.storeImportError(url);
+      if (failed) {
+        const error = F.startJob(p, `Importing app store ${new URL(url).host}`, [`Downloading ${url}`], {stepMs: jobStepMs, fail: failed});
+        if (error) fail(409, error);
+        return send(res, ok, 202);
+      }
       const imported = F.storeImport(url);
       job(p, 'Importing store BigBear', () => { p.store.sources.push(imported.source); p.store.apps.push(...imported.apps); });
       return send(res, ok, 202);

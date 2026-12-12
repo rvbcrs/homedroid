@@ -132,6 +132,13 @@ function storeImport(url) {
   ];
   return {source: {id, name: 'BigBear', url, builtin: false, checkedAt: Math.floor(now() / 1000), summary: {total: 5, kept: apps.length, skipped: {arch: 1, refused: 1, privileged: 0, tooBig: 0, download: 0}}}, apps};
 }
+/**
+ * The error a fixture import of [url] ends with, or null: an address with "nope" in it holds no store, as an HTTP 404
+ * for the store's own address does on the phone (AppStore.runImport). The job's error is "<code>: <English text>".
+ */
+function storeImportError(url) {
+  return /nope/i.test(String(url)) ? `store_not_casaos: This address does not hold a CasaOS app store (HTTP 404 from ${new URL(url).host})` : null;
+}
 /** GET store: the sources with their counts, then the apps; an app is installed when a compose module holds its storeApp. */
 function storeJson(p) {
   const held = new Set(p.apps.map(a => a.def.storeApp).filter(Boolean));
@@ -207,7 +214,7 @@ function createPhone({id, name, model, ips, variant = 'self', online = true, and
         commit: null, detected: 'python', error: 'build failed'},
     ] : [],
     files: fileRoots(variant),
-    // The app store (StoreModules.kt): the own source and its apps, plus the stores added from a URL, whose apps
+    // The app store (AppStore.kt): the own source and its apps, plus the stores added from a URL, whose apps
     // sit in the same list with their source id. Each app holds its compose text for store/app.
     store: createStore(),
     transfers: [], nextTransfer: 1,
@@ -610,7 +617,8 @@ function modules(p) {
     const o = {id: def.id, name: def.name, description: def.description, port: def.port, openable: def.openable !== false, size: def.size || '', kind: 'app',
       installed: a.installed, enabled: a.enabled, hasConnection: a.installed && !!def.connection, storageLabel: def.storage?.label ?? null, storageDir: a.storageDir, sharedWith: shared};
     // A compose module has no image; its service count is the length of services.
-    if (def.compose) { o.custom = true; o.compose = true; } else if (def.custom) { o.custom = true; o.image = def.image; }
+    // A compose module made from a store tile carries its storeApp, as Dashboard.kt's row does: the Installed tile finds it so.
+    if (def.compose) { o.custom = true; o.compose = true; if (def.storeApp) o.storeApp = def.storeApp; } else if (def.custom) { o.custom = true; o.image = def.image; }
     o.setupNotice = a.installed && !!def.setupNotice && !a.setupNoticeDismissed;
     if (a.installed) o.update = a.update || {status: 'unknown', installedVersion: null, availableVersion: null, error: null, checkedAt: Math.floor(now() / 1000)};
     if (a.installed && a.enabled && def.authSetup && a.loginPending) {
@@ -913,5 +921,5 @@ module.exports = {
   aiJson, aiModels, aiAlias, routinesJson, nextRun, wolJson, batteryGuardJson, maskUrl, networkJson, cameraJson, cameraState, updateJson,
   frame, pcm, wav, crc32, serviceNames,
   customRefCode, inspectCustom, splitCommand, joinCommand, composeReport,
-  STORE_ICON, STORE_LIMIT, storeImport, storeJson, storeAppJson,
+  STORE_ICON, STORE_LIMIT, storeImport, storeImportError, storeJson, storeAppJson,
 };
