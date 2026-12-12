@@ -138,6 +138,24 @@ class AppStoreTest {
         assertEquals(AppStoreCore.Skip.TOO_BIG, AppStore.filter("web", big, "arm64", "UTC").second)
     }
 
+    @Test fun transportFailuresEndTheImport() {
+        // The connection itself failed: the import stops and the old copy stays.
+        val transport = listOf(
+            java.net.UnknownHostException("store.example"),
+            java.net.ConnectException("Connection refused"),
+            java.net.SocketTimeoutException("Read timed out"),
+            javax.net.ssl.SSLHandshakeException("certificate expired"),
+            java.net.SocketException("Connection reset"),
+            java.io.EOFException("unexpected end of stream"),
+            AppStore.Late(),
+        )
+        for (e in transport) assertTrue(e.toString(), AppStore.transportFailure(e))
+        // One app's server answered, just not with its recipe: that app is skipped.
+        assertFalse(AppStore.transportFailure(AppStore.Refused("HTTP 404 from example.com")))
+        assertFalse(AppStore.transportFailure(AppStore.Refused("more than 5 redirects")))
+        assertFalse(AppStore.transportFailure(AppStore.TooBig()))
+    }
+
     @Test fun storeNames() {
         assertEquals("CasaOS-AppStore", AppStore.storeName("https://github.com/IceWhaleTech/CasaOS-AppStore"))
         assertEquals("big-bear-casaos", AppStore.storeName("https://codeload.github.com/bigbeartechworld/big-bear-casaos/tar.gz/HEAD"))

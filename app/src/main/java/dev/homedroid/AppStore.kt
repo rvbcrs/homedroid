@@ -199,6 +199,15 @@ class AppStore(private val ctx: Context, private val paths: Paths, private val a
 
     // ---- Import (the job) ----
 
+    /** A body over its byte cap. */
+    internal class TooBig : IOException("too big")
+
+    /** The import's deadline passed. */
+    internal class Late : IOException("the import took longer than 5 minutes")
+
+    /** The server answered, but not with the body: an HTTP status, or a redirect that is not followed. */
+    internal class Refused(message: String) : IOException(message)
+
     /** What an import job fetches: [url] as the user typed it, into the folder of [sid]. */
     class Target(val sid: String, val url: String, val name: String, val refresh: Boolean)
 
@@ -330,7 +339,11 @@ class AppStore(private val ctx: Context, private val paths: Paths, private val a
     /** One index app's recipe text, or why it was skipped. */
     private class Got(val text: String?, val skip: AppStoreCore.Skip?)
 
-    /** The recipes of an index, 4 at a time; one that fails is skipped, a deadline or the store's total size ends it all. */
+    /**
+     * The recipes of an index, 4 at a time. An app whose server refuses it or whose recipe is too big
+     * is skipped; a transport failure, the deadline or the store's total size ends the whole import,
+     * so a connection that drops half-way never replaces a full copy with a partial one.
+     */
     private fun downloadRecipes(entries: List<StoreSourceCore.IndexEntry>, deadline: Long): List<Got> {
         val bytes = AtomicLong()
         val stop = AtomicReference<IOException?>()
@@ -344,13 +357,9 @@ class AppStore(private val ctx: Context, private val paths: Paths, private val a
                 } else {
                     Got(String(body, Charsets.UTF_8), null)
                 }
-            } catch (x: TooBig) {
-                Got(null, AppStoreCore.Skip.TOO_BIG)
-            } catch (x: Late) {
-                stop.compareAndSet(null, x)
-                Got(null, AppStoreCore.Skip.DOWNLOAD)
             } catch (x: IOException) {
-                Got(null, AppStoreCore.Skip.DOWNLOAD)
+                if (transportFailure(x)) stop.compareAndSet(null, x)
+                Got(null, if (x is TooBig) AppStoreCore.Skip.TOO_BIG else AppStoreCore.Skip.DOWNLOAD)
             } catch (x: RuntimeException) {
                 Got(null, AppStoreCore.Skip.DOWNLOAD)
             }
@@ -565,13 +574,14 @@ class AppStore(private val ctx: Context, private val paths: Paths, private val a
 
         private fun timeZone(): String = TimeZone.getDefault().id
 
+        /**
+         * True when [e] is a failure of the connection itself (DNS, connect, TLS, timeout, reset,
+         * the deadline), which ends an import; false for one app's answer: an HTTP status, a refused
+         * redirect, or a body over its cap.
+         */
+        fun transportFailure(e: IOException): Boolean = e !is Refused && e !is TooBig
+
         // ---- HTTP: https only, at most 5 redirects, byte caps while reading, one deadline per import ----
-
-        /** A body over its byte cap. */
-        private class TooBig : IOException("too big")
-
-        /** The import's deadline passed. */
-        private class Late : IOException("the import took longer than 5 minutes")
 
         /** An https URL with a host and no user info, or null. */
         private fun httpsUrl(s: String): URL? = try {
@@ -595,7 +605,7 @@ class AppStore(private val ctx: Context, private val paths: Paths, private val a
         private fun connect(url: String, deadline: Long): Pair<HttpURLConnection, String> {
             var at = url
             repeat(MAX_REDIRECTS + 1) {
-                val u = httpsUrl(at) ?: throw IOException("not an https address")
+                val u = httpsUrl(at) ?: throw Refused("not an https address")
                 val c = u.openConnection() as HttpURLConnection
                 c.instanceFollowRedirects = false
                 c.useCaches = false
@@ -615,20 +625,20 @@ class AppStore(private val ctx: Context, private val paths: Paths, private val a
                     301, 302, 303, 307, 308 -> {
                         val location = c.getHeaderField("Location")
                         c.disconnect()
-                        if (location.isNullOrBlank()) throw IOException("HTTP $status without a location")
+                        if (location.isNullOrBlank()) throw Refused("HTTP $status without a location")
                         at = try {
                             URL(u, location.trim()).toString()
                         } catch (_: MalformedURLException) {
-                            throw IOException("a redirect to a bad address")
+                            throw Refused("a redirect to a bad address")
                         }
                     }
                     else -> {
                         c.disconnect()
-                        throw IOException("HTTP $status from ${u.host}")
+                        throw Refused("HTTP $status from ${u.host}")
                     }
                 }
             }
-            throw IOException("more than $MAX_REDIRECTS redirects")
+            throw Refused("more than $MAX_REDIRECTS redirects")
         }
 
         /** Copies the body to [out], refusing more than [cap] bytes and stopping at the deadline. */
