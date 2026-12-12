@@ -120,7 +120,7 @@ function createPhone({id, name, model, ips, variant = 'self', online = true, and
     battery: self ? 82 : 64, charging: self,
     storageTotalMb: 228_000, storageFreeMb: self ? 93_760 : 140_200,
     metrics: {cpu: 6, cpuTemp: 41, batteryTemp: 33.5, rx: 42_000, tx: 9_000, cores: 8},
-    autostart: true, sshPort: 8022, appsDns: '',
+    autostart: true, memoryOnlyLogs: false, sshPort: 8022, appsDns: '',
     cameraEnabled: true, wolEnabled: self, solverEnabled: false,
     batteryGuard: {enabled: self, low: 30, high: 85, method: 'GET', onUrl: self ? 'http://192.168.1.50/relay/0?turn=on' : '', offUrl: self ? 'http://192.168.1.50/relay/0?turn=off' : '', last: null},
     core: {ssh: true, web: true, tunnel: false, tailscale: self},
@@ -188,7 +188,7 @@ function createPhone({id, name, model, ips, variant = 'self', online = true, and
         notes: 'Faster file browser\nCluster: copy folders between phones\nAI: Gemma 4 E2B in the catalog\nFixes for Tailscale Funnel'}},
     version: VERSION,
     ai: {
-      enabled: self, key: 'hd-' + hex(40), localSupported: true, runtimeInstalled: self, runtimeOutdated: false, runtimeBytes: 17_301_504,
+      enabled: self, key: 'hd-' + hex(40), localSupported: true, localUnsupported: null, runtimeInstalled: self, runtimeOutdated: false, runtimeBytes: 17_301_504,
       device: 'auto', devices: self ? [{id: 'Vulkan0', name: 'Adreno (TM) 740'}] : [],
       benchmark: self ? {model: 'qwen2.5-1.5b-instruct-q4_k_m.gguf', bytes: 1117320736, at: now() - 6 * DAY,
         cpu: {pp: 61.4, tg: 11.8}, gpu: {pp: 142.9, tg: 17.3, device: 'Vulkan0', name: 'Adreno (TM) 740'}} : null,
@@ -613,7 +613,7 @@ function diagnostics(p, stamp = new Date()) {
     '== Device ==', `Model: ${p.model}`, `Android: ${p.android} (SDK 34)`, 'ABI: arm64-v8a, armeabi-v7a, armeabi',
     `RAM: ${mb(p.ramTotalMb * 0.38)} free of ${mb(p.ramTotalMb)}`, `Storage: ${mb(p.storageFreeMb)} free of ${mb(p.storageTotalMb)}`,
     `Battery: ${p.battery}%, ${p.charging ? 'charging' : 'not charging'}, ${Number(p.metrics.batteryTemp).toFixed(1)} C`, '',
-    '== Server ==', 'Running: yes', `Uptime: ${d ? `${d}d ` : ''}${d || h ? `${h}h ` : ''}${m}m`, '',
+    '== Server ==', 'Running: yes', `Uptime: ${d ? `${d}d ` : ''}${d || h ? `${h}h ` : ''}${m}m`, `Logs: ${p.memoryOnlyLogs ? 'memory only' : 'saved to storage'}`, '',
     '== Modules ==',
   ];
   const installed = p.apps.filter(a => a.installed);
@@ -649,7 +649,7 @@ function deployJson(p, x, withState = true) {
 }
 const deploys = p => p.deploys.map(x => deployJson(p, x));
 
-const settings = p => ({autostart: p.autostart, cameraEnabled: p.cameraEnabled, wolEnabled: p.wolEnabled, dashboardPort: 8800, sshPort: p.sshPort, appsDns: p.appsDns, webPort: 8080});
+const settings = p => ({autostart: p.autostart, memoryOnlyLogs: p.memoryOnlyLogs, cameraEnabled: p.cameraEnabled, wolEnabled: p.wolEnabled, dashboardPort: 8800, sshPort: p.sshPort, appsDns: p.appsDns, webPort: 8080});
 
 const LOG_LINES = {
   sshd: () => pick(['Accepted publickey for u0_a312 from 192.168.1.23', 'session opened', 'sftp subsystem started', 'Connection closed by 192.168.1.23']),
@@ -699,7 +699,7 @@ function aiJson(p) {
   if (recommended) { recommended.recommended = true; recommended.reason = 'The best model this phone runs comfortably and quickly enough'; }
   return {
     enabled: a.enabled, running: a.enabled, port: 8090, key: a.key, ips: p.ips, ramTotalMb: ram, cores: p.metrics.cores,
-    localSupported: a.localSupported, runtimeInstalled: a.runtimeInstalled, runtimeOutdated: a.runtimeOutdated, runtimeBytes: a.runtimeBytes,
+    localSupported: a.localSupported, localUnsupported: a.localUnsupported, runtimeInstalled: a.runtimeInstalled, runtimeOutdated: a.runtimeOutdated, runtimeBytes: a.runtimeBytes,
     runtimeAbi: 'arm64-v8a', device: a.device, devices: a.runtimeInstalled ? a.devices : [], benchmark: a.benchmark,
     localModel: a.localModel, localState, localError: localState === 'loading' ? 'Loading model' : null,
     contextSize: a.contextSize, threads: a.threads, effectiveThreads: a.threads || 4, fallback: a.fallback,

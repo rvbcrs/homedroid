@@ -111,7 +111,7 @@
 <article class="feature"><span class="eyebrow">03 / SERVIÇOS</span><h3>Hospede seus próprios apps.</h3><p>Instale serviços do catálogo e gerencie tudo pelo painel web local. Use o Eclipse Mosquitto como broker MQTT com senha na porta 18830, ou automatize fluxos com o n8n na porta 5678.</p><p>Organize seus jogos retrô com o Romm na porta 8095 e compartilhe clipes de jogos com o Fireshare na porta 8010.</p><p>Hospede um servidor de Minecraft Java Edition com Paper em um celular de 64 bits. Escolha a versão do Paper, aceite o EULA do Minecraft no cartão do módulo e o servidor inicia sozinho. Conecte-se pelo Minecraft na porta 25565.</p></article>
 <article class="feature"><span class="eyebrow">04 / ACESSO</span><h3>Conecte-se de onde estiver.</h3><p>Use as opções de acesso remoto que você configurar e controlar.</p></article>
 <article class="feature"><span class="eyebrow">05 / CONTROLE</span><h3>Veja o que está acontecendo.</h3><p>Acompanhe serviços, armazenamento e estado do aparelho em uma tela.</p></article>
-<article class="feature"><span class="eyebrow">06 / PRIVACIDADE</span><h3>Você escolhe o que conectar.</h3><p>Não há contas nem telemetria. Serviços externos só são usados quando você os configura.</p></article>
+<article class="feature"><span class="eyebrow">06 / PRIVACIDADE</span><h3>Você escolhe o que conectar.</h3><p>Não há contas nem telemetria. Serviços externos só são usados quando você os configura.</p><p>Os logs de serviços e instalações ficam no celular e são gravados em lotes, não linha por linha. Ative <em>Manter logs só na memória</em> nas Configurações para não gravá-los no armazenamento; eles se perdem quando o servidor reinicia.</p></article>
 <article class="feature"><span class="eyebrow">07 / SUAS IMAGENS</span><h3>Adicione um app que não está no catálogo.</h3><p>Informe uma imagem de contêiner com uma tag de versão fixa, verifique-a e instale-a em Módulos, sem recompilar. As pastas de dados aparecem em Arquivos, e editar a tag atualiza o módulo. Só imagens públicas funcionam, e algumas não rodam sem root.</p><p>Ou cole um arquivo docker-compose e o .env dele: os serviços viram um único módulo. O Homedroid fixa as imagens, adapta o PostgreSQL para Android, mapeia as portas e aponta cada linha que ignora ou recusa. <a href="https://github.com/sudiptacmd/homedroid/blob/main/docs/guides/custom-images.md">Guia de imagens personalizadas</a> e <a href="https://github.com/sudiptacmd/homedroid/blob/main/docs/guides/compose-modules.md">guia de compose</a> (em inglês).</p></article>
 </div>
 </section>
@@ -119,7 +119,7 @@
 <div class="download-section" id="baixar">
 <span class="eyebrow">COMECE COM O CELULAR QUE VOCÊ TEM</span>
 <h2>Instale. Inicie o servidor. Abra o painel.</h2>
-<p>O app funciona em Android 8 ou superior e não exige root nem uma ROM modificada.</p>
+<p>O app funciona em Android 8 ou superior e não exige root nem uma ROM modificada. Immich, Home Assistant e os modelos locais do llama.cpp precisam de um celular de 64 bits; os modelos locais também precisam de Android 10 ou superior.</p>
 <div class="actions">
 <a class="button primary" href="https://github.com/sudiptacmd/homedroid/releases/download/v1.2.0/homedroid-1.2.0-arm64-v8a.apk">Baixar APK · ARM64 <span aria-hidden="true">↓</span></a>
 <a class="button" href="/pt-br/faq/">Ler perguntas frequentes</a>

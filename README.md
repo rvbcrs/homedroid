@@ -38,6 +38,16 @@ mock API data, not hardware benchmarks. Last updated: 10 December 2026.*
 
 ## What’s new
 
+**1.2.2** is the first published build with the 1.2.1 changes. It also updates the bundled SSH server, Caddy,
+cloudflared and Tailscale libraries for newly published vulnerabilities, shows the right dashboard address on phones with
+several networks, keeps apps without an admin account off Tailscale and fixes a Home Assistant reinstall after a failed attempt.
+See the [release notes](docs/releases/v1.2.2.md).
+
+**1.2.1** restarts only the services a change affects, so installing, updating or toggling a module no
+longer restarts the whole server. It adds a **Keep logs in memory only** option and writes logs far less often, adds the OpenTubeX
+sync server module, masks IP addresses and identifiers in diagnostics reports, keeps IPCam armed across server restarts and fixes Romm's first start.
+Local AI now needs Android 10+, and Home Assistant needs a 64-bit phone. See the [release notes](docs/releases/v1.2.1.md).
+
 **1.2.0** is a security release: connections from 127.0.0.1 are no longer trusted, which tightens
 qBittorrent, Caddy, the dashboard firewall, pairing and several modules. It also adds a diagnostics report
 for bug reports, the El Capitane theme, and the Romm and Fireshare modules. If you use a dashboard
@@ -94,7 +104,7 @@ release.
 ## Download
 
 Homedroid is **1.2.0**. Android 8.0+ is required. Use ARM64 for most modern phones;
-Immich and local llama.cpp need 64-bit. Per-ABI APKs are about 50 to 60 MB and the universal
+Immich, Home Assistant and local llama.cpp need 64-bit; local llama.cpp also needs Android 10+. Per-ABI APKs are about 50 to 60 MB and the universal
 APK is larger. Apps and AI models download separately.
 
 | Phone | APK |
@@ -179,7 +189,7 @@ the same way; see [Requirements and limitations](#requirements-and-limitations).
 | Cloudflare solver | Passes Cloudflare browser checks for Prowlarr indexers with the phone's WebView (FlareSolverr-compatible); this phone only | 8191 |
 | Radarr / Sonarr | Find, download and file movies / TV shows | 7878 / 8989 |
 | Jellyseerr (Seerr) | Search and request page that feeds Radarr and Sonarr | 5055 |
-| Home Assistant | Network and cloud integrations | 8123 |
+| Home Assistant | Network and cloud integrations (64-bit phones) | 8123 |
 | IPCam | Live camera, photos, motion clips, microphone and spoken announcements | 8800 |
 | Local AI | llama.cpp, chat, routines, OpenAI-compatible API at `/v1` | 8090 |
 | AdGuard Home | DNS filtering, blocklists and query logs | UI 3000, DNS 1053 |
@@ -203,6 +213,16 @@ the same way; see [Requirements and limitations](#requirements-and-limitations).
 
 Nothing you turn off needs to keep running. A foreground service supervises enabled processes,
 restarts failures with backoff, and keeps logs. Start-on-boot is optional.
+
+**Logs and storage wear.** Service and install logs are written to `files/logs/` in batches
+(every few seconds, and when a service stops) rather than line by line. To spare the phone's
+flash storage further, turn on **Settings → Keep logs in memory only** on the phone or in the
+web dashboard. Then service and install output, the web (Caddy) access log, SSH session history,
+shell command history and the MCP audit log stay in memory: the Logs views and diagnostics
+report still work for the current run, but everything is lost when the server or app restarts,
+the dashboard's request log shows nothing, and no new SSH sessions or shell commands are listed. Changing the setting restarts
+only sshd (open SSH and terminal sessions drop); Caddy reloads without a restart. Logs written
+by the apps you install, and Tailscale's own log buffer, are not covered.
 
 ## How much memory and CPU each module needs
 
@@ -268,7 +288,7 @@ interface with a PIN or biometrics.
 screens are also available in Brazilian Portuguese, Arabic and Traditional Chinese (Taiwan).
 Arabic uses a right-to-left layout. Choose **Settings → Language** to switch languages or follow
 the phone. English is the source catalogue and fallback. Direct Share, module search, selected module dialogs and the
-Battery guard page and the Settings Diagnostics card follow the browser language in English, Brazilian Portuguese and Arabic. Most of
+Battery guard page, the Settings Diagnostics card and the "Keep logs in memory only" setting follow the browser language in English, Brazilian Portuguese and Arabic. Most of
 the dashboard, app library, widget content and in-app help remain in English. The website has
 English and Brazilian Portuguese routes; the [Traditional Chinese README](README.zh-TW.md) covers
 the shipped phone-app translation and its current limits.
@@ -495,8 +515,9 @@ still use software. Check your phone with your actual videos before promising it
 Immich backs up photos and videos, with machine learning (faces and smart search) disabled.
 Home Assistant supports network and cloud integrations; the Linux app cannot access USB
 Zigbee/Z-Wave radios or Bluetooth. Homedroid installs **Home Assistant Core** (a Python
-environment inside Alpine). Home Assistant OS, Supervised and Container need a VM, Docker or a
-Supervisor, which an unrooted Android app cannot run, so add-ons are not available. Home Assistant
+environment inside Alpine) on 64-bit phones only: 32-bit ARM has no prebuilt Python wheels for
+it, so every dependency would compile on the phone. Home Assistant OS, Supervised and Container
+need a VM, Docker or a Supervisor, which an unrooted Android app cannot run, so add-ons are not available. Home Assistant
 shows an "unsupported installation method" repair notice for Core; it does not stop it from
 running, and the module's **Update** button keeps it current. IPCam offers live view, captures and motion-triggered clips.
 Camera/microphone access must be enabled from the phone, including again after a reboot.
@@ -575,7 +596,7 @@ See the [compose guide](docs/guides/compose-modules.md).
 
 ## Local AI, MCP and databases
 
-**Local AI:** install llama.cpp and a GGUF model on a 64-bit phone. Benchmark CPU and GPU to
+**Local AI:** install llama.cpp and a GGUF model on a 64-bit phone with Android 10 or newer. Benchmark CPU and GPU to
 pick the faster; GPU support depends on drivers. Chat locally or expose the keyed,
 OpenAI-compatible API at `http://<phone-ip>:8090/v1`. Optional cloud providers and scheduled
 routines can summarize feeds, email and server health. Local inference stays on the phone;
