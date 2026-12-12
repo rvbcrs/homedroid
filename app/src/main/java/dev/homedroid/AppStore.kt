@@ -238,173 +238,23 @@ class AppStore(private val ctx: Context, private val paths: Paths, private val a
 
     /**
      * Downloads [t], keeps the recipes that can run on this phone and swaps them in as the store's
-     * new copy. Any failure throws [ImportError] and leaves the previous copy as it was.
+     * new copy; see [runImport].
      */
-    fun importStore(t: Target, log: (String) -> Unit) {
-        val deadline = System.currentTimeMillis() + DEADLINE_MS
-        val tz = timeZone()
-        val skipped = EnumMap<AppStoreCore.Skip, Int>(AppStoreCore.Skip::class.java)
-        val kept = ArrayList<Pair<StoreRecipe, String>>()
-        val iconUrls = HashMap<String, String>()
-        fun take(id: String, compose: String, iconUrl: String?) {
-            val (recipe, skip) = filter(id, compose, arch, tz)
-            if (recipe == null) {
-                skipped.merge(skip!!, 1, Int::plus)
-                return
-            }
-            // Only an own recipe can be Tested; an external store's claim is not kept.
-            kept.add(recipe.copy(tested = null) to compose)
-            (iconUrl ?: recipe.icon?.let(::httpsUrl)?.toString())?.let { iconUrls[id] = it }
-        }
-        val total = try {
-            val url = StoreSourceCore.sourceUrl(t.url)
-            log("Downloading $url")
-            if (StoreSourceCore.isArchive(url)) {
-                val archive = readArchive(url, deadline)
-                log("Checking ${archive.recipes.size + archive.tooBig.size} recipes")
-                if (archive.tooBig.isNotEmpty()) skipped[AppStoreCore.Skip.TOO_BIG] = archive.tooBig.size
-                for ((id, text) in archive.recipes) take(id, text, null)
-                archive.recipes.size + archive.tooBig.size
-            } else {
-                val (body, finalUrl) = fetchBytes(url, MAX_INDEX, deadline)
-                val entries = StoreSourceCore.parseIndex(String(body, Charsets.UTF_8), finalUrl)
-                log("Downloading ${entries.size} recipes")
-                val got = downloadRecipes(entries, deadline)
-                entries.forEachIndexed { i, e ->
-                    val g = got[i]
-                    if (g.text == null) skipped.merge(g.skip!!, 1, Int::plus) else take(e.id, g.text, e.iconUrl)
-                }
-                entries.size
-            }
-        } catch (e: StoreSourceCore.Invalid) {
-            throw ImportError(e.code, MESSAGES[e.code] ?: e.code)
-        } catch (e: TooBig) {
-            throw ImportError(TOO_BIG_CODE, MESSAGES.getValue(TOO_BIG_CODE))
-        } catch (e: IOException) {
-            throw ImportError(NETWORK, "Could not download the store: ${e.message ?: e.javaClass.simpleName}")
-        }
-        val summary = StoreSourceCore.Summary(total, kept.size, skipped)
-        log(summaryText(summary))
-        if (kept.isEmpty()) throw ImportError(EMPTY, MESSAGES.getValue(EMPTY))
-        val meta = JSONObject().put("name", t.name).put("url", t.url)
-            .put("checkedAt", System.currentTimeMillis() / 1000).put("summary", summary.json())
-        var staged: File? = null
-        try {
-            // Icons go straight to disk after the recipes: up to 2000 of them would not fit in memory.
-            staged = writeStaged(root, t.sid, meta, kept, emptyMap())
-            downloadIcons(staged, kept, iconUrls, deadline, log)
-            synchronized(LOCK) {
-                if (t.refresh && !File(root, t.sid).isDirectory) throw ImportError(MISSING, "The store was removed during the import")
-                swapIn(root, t.sid, staged)
-            }
-        } catch (e: IOException) {
-            throw ImportError("store_failed", "Could not save the store: ${e.message}")
-        } finally {
-            if (staged?.exists() == true) staged.deleteRecursively()
-        }
+    fun importStore(t: Target, log: (String) -> Unit) = runImport(root, t, arch, timeZone(), Web(paths.tmp), log)
+
+    /** The network side of an import: [Web] on the phone, a stand-in in the JVM tests. */
+    interface Net {
+        /** [url]'s body, at most [cap] bytes, and the URL it came from after redirects. */
+        fun bytes(url: String, cap: Long, deadline: Long): Pair<ByteArray, String>
+
+        /** The recipes of the store archive at [url]. */
+        fun archive(url: String, deadline: Long): StoreSourceCore.Archive
     }
 
-    /**
-     * Downloads the archive to a temporary file first, so a dropped connection is a network error, not a bad archive.
-     * A `.zip` (CasaOS's own store, a codeload zip) is read as a zip, every other archive as a tar.gz.
-     */
-    private fun readArchive(url: String, deadline: Long): StoreSourceCore.Archive {
-        val zip = StoreSourceCore.isZip(url)
-        val tmp = try {
-            paths.tmp.mkdirs()
-            File.createTempFile("app-store-", if (zip) ".zip" else ".tar.gz", paths.tmp)
-        } catch (e: IOException) {
-            throw ImportError("store_failed", "Could not save the download: ${e.message}")
-        }
-        try {
-            val (c, _) = connect(url, deadline)
-            try {
-                tmp.outputStream().use { file ->
-                    // A full disk is not a network error.
-                    val out = object : OutputStream() {
-                        override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
-                        override fun write(b: ByteArray, off: Int, len: Int) = try {
-                            file.write(b, off, len)
-                        } catch (e: IOException) {
-                            throw ImportError("store_failed", "Could not save the download: ${e.message}")
-                        }
-                    }
-                    copyCapped(c, out, StoreSourceCore.MAX_DOWNLOAD, deadline)
-                }
-            } finally {
-                c.disconnect()
-            }
-            val body = tmp.inputStream().buffered()
-            return if (zip) StoreSourceCore.recipesFromZip(body) else StoreSourceCore.recipesFromTarGz(body)
-        } finally {
-            tmp.delete()
-        }
-    }
-
-    /** One index app's recipe text, or why it was skipped. */
-    private class Got(val text: String?, val skip: AppStoreCore.Skip?)
-
-    /**
-     * The recipes of an index, 4 at a time. An app whose server refuses it or whose recipe is too big
-     * is skipped; a transport failure, the deadline or the store's total size ends the whole import,
-     * so a connection that drops half-way never replaces a full copy with a partial one.
-     */
-    private fun downloadRecipes(entries: List<StoreSourceCore.IndexEntry>, deadline: Long): List<Got> {
-        val bytes = AtomicLong()
-        val stop = AtomicReference<IOException?>()
-        val got = parallel(entries) { e ->
-            if (stop.get() != null) return@parallel Got(null, AppStoreCore.Skip.DOWNLOAD)
-            try {
-                val (body, _) = fetchBytes(e.composeUrl, AppStoreCore.MAX_RECIPE.toLong(), deadline)
-                if (bytes.addAndGet(body.size.toLong()) > StoreSourceCore.MAX_ALL_RECIPES) {
-                    stop.compareAndSet(null, TooBig())
-                    Got(null, AppStoreCore.Skip.DOWNLOAD)
-                } else {
-                    Got(String(body, Charsets.UTF_8), null)
-                }
-            } catch (x: IOException) {
-                if (transportFailure(x)) stop.compareAndSet(null, x)
-                Got(null, if (x is TooBig) AppStoreCore.Skip.TOO_BIG else AppStoreCore.Skip.DOWNLOAD)
-            } catch (x: RuntimeException) {
-                Got(null, AppStoreCore.Skip.DOWNLOAD)
-            }
-        }
-        stop.get()?.let { throw it }
-        return got
-    }
-
-    /** Fetches the kept apps' icons into [staged]; a missing, failed or non-raster icon is left out, as is any past the deadline. */
-    private fun downloadIcons(
-        staged: File, kept: List<Pair<StoreRecipe, String>>, urls: Map<String, String>, deadline: Long, log: (String) -> Unit,
-    ) {
-        val wanted = kept.mapIndexedNotNull { n, (recipe, _) -> urls[recipe.id]?.let { n to it } }
-        if (wanted.isEmpty()) return
-        log("Downloading ${wanted.size} icons")
-        val bytes = AtomicLong()
-        val saved = parallel(wanted) { (n, url) ->
-            try {
-                if (bytes.get() > MAX_ALL_ICONS) return@parallel false
-                val (body, _) = fetchBytes(url, StoreSourceCore.MAX_ICON.toLong(), deadline)
-                if (sniffIcon(body) == null || bytes.addAndGet(body.size.toLong()) > MAX_ALL_ICONS) return@parallel false
-                File(staged, "$ICONS/$n").writeBytes(body)
-                true
-            } catch (_: IOException) {
-                false
-            } catch (_: RuntimeException) {
-                false
-            }
-        }
-        log("Icons: ${saved.count { it }} of ${wanted.size}")
-    }
-
-    private fun <T, R> parallel(items: List<T>, work: (T) -> R): List<R> {
-        if (items.isEmpty()) return emptyList()
-        val pool = Executors.newFixedThreadPool(THREADS) { r -> Thread(r, "app-store-import").apply { isDaemon = true } }
-        try {
-            return pool.invokeAll(items.map { Callable { work(it) } }).map { it.get() }
-        } finally {
-            pool.shutdownNow()
-        }
+    /** https GETs through [connect]; an archive goes to a temporary file under [tmp] first. */
+    private class Web(private val tmp: File) : Net {
+        override fun bytes(url: String, cap: Long, deadline: Long) = fetchBytes(url, cap, deadline)
+        override fun archive(url: String, deadline: Long) = readArchive(tmp, url, deadline)
     }
 
     companion object {
@@ -438,10 +288,12 @@ class AppStore(private val ctx: Context, private val paths: Paths, private val a
         private const val LIMIT = "store_limit"
         private const val MISSING = "store_missing"
         private const val NETWORK = "store_network"
+        private const val NOT_CASAOS = "store_not_casaos"
+        private const val FAILED = "store_failed"
         private val MESSAGES = mapOf(
             BAD_URL to "Enter an https address for the store",
             TOO_BIG_CODE to "The store is larger than Homedroid accepts",
-            "store_not_casaos" to "This address does not hold a CasaOS app store",
+            NOT_CASAOS to "This address does not hold a CasaOS app store",
             EMPTY to "No app in this store can run on this phone",
             LIMIT to "You can add up to ${StoreSourceCore.MAX_SOURCES} stores",
             MISSING to "No such store",
@@ -585,6 +437,204 @@ class AppStore(private val ctx: Context, private val paths: Paths, private val a
          * redirect, or a body over its cap.
          */
         fun transportFailure(e: IOException): Boolean = e !is Refused && e !is TooBig
+
+        // ---- Import: the job's body, with the network behind [Net] so the JVM tests can run it ----
+
+        /**
+         * Downloads [t] through [net], keeps the recipes that can run on [arch] and swaps them in as
+         * the store's new copy under [root]. Any failure throws [ImportError] and leaves the previous
+         * copy as it was: a transport failure ends the import, while one app's HTTP status or
+         * oversized recipe only skips that app. An HTTP status or a refused redirect for the store's
+         * own address means that address holds no store (`store_not_casaos`).
+         */
+        fun runImport(
+            root: File, t: Target, arch: String, timeZone: String, net: Net, log: (String) -> Unit,
+            deadline: Long = System.currentTimeMillis() + DEADLINE_MS,
+        ) {
+            val skipped = EnumMap<AppStoreCore.Skip, Int>(AppStoreCore.Skip::class.java)
+            val kept = ArrayList<Pair<StoreRecipe, String>>()
+            val iconUrls = HashMap<String, String>()
+            fun take(id: String, compose: String, iconUrl: String?) {
+                val (recipe, skip) = filter(id, compose, arch, timeZone)
+                if (recipe == null) {
+                    skipped.merge(skip!!, 1, Int::plus)
+                    return
+                }
+                // Only an own recipe can be Tested; an external store's claim is not kept.
+                kept.add(recipe.copy(tested = null) to compose)
+                (iconUrl ?: recipe.icon?.let(::httpsUrl)?.toString())?.let { iconUrls[id] = it }
+            }
+            fun <T> storeAddress(fetch: () -> T): T = try {
+                fetch()
+            } catch (e: Refused) {
+                throw ImportError(NOT_CASAOS, "${MESSAGES.getValue(NOT_CASAOS)} (${e.message})")
+            }
+            val total = try {
+                val url = StoreSourceCore.sourceUrl(t.url)
+                log("Downloading $url")
+                if (StoreSourceCore.isArchive(url)) {
+                    val archive = storeAddress { net.archive(url, deadline) }
+                    log("Checking ${archive.recipes.size + archive.tooBig.size} recipes")
+                    if (archive.tooBig.isNotEmpty()) skipped[AppStoreCore.Skip.TOO_BIG] = archive.tooBig.size
+                    for ((id, text) in archive.recipes) take(id, text, null)
+                    archive.recipes.size + archive.tooBig.size
+                } else {
+                    val (body, finalUrl) = storeAddress { net.bytes(url, MAX_INDEX, deadline) }
+                    val entries = StoreSourceCore.parseIndex(String(body, Charsets.UTF_8), finalUrl)
+                    log("Downloading ${entries.size} recipes")
+                    val got = downloadRecipes(entries, deadline, net)
+                    entries.forEachIndexed { i, e ->
+                        val g = got[i]
+                        if (g.text == null) skipped.merge(g.skip!!, 1, Int::plus) else take(e.id, g.text, e.iconUrl)
+                    }
+                    entries.size
+                }
+            } catch (e: StoreSourceCore.Invalid) {
+                throw ImportError(e.code, MESSAGES[e.code] ?: e.code)
+            } catch (e: TooBig) {
+                throw ImportError(TOO_BIG_CODE, MESSAGES.getValue(TOO_BIG_CODE))
+            } catch (e: IOException) {
+                throw ImportError(NETWORK, "Could not download the store: ${e.message ?: e.javaClass.simpleName}")
+            }
+            val summary = StoreSourceCore.Summary(total, kept.size, skipped)
+            log(summaryText(summary))
+            if (kept.isEmpty()) throw ImportError(EMPTY, MESSAGES.getValue(EMPTY))
+            val meta = JSONObject().put("name", t.name).put("url", t.url)
+                .put("checkedAt", System.currentTimeMillis() / 1000).put("summary", summary.json())
+            var staged: File? = null
+            try {
+                // Icons go straight to disk after the recipes: up to 2000 of them would not fit in memory.
+                staged = writeStaged(root, t.sid, meta, kept, emptyMap())
+                downloadIcons(root, t.sid, staged, kept, iconUrls, deadline, net, log)
+                synchronized(LOCK) {
+                    if (t.refresh && !File(root, t.sid).isDirectory) throw ImportError(MISSING, "The store was removed during the import")
+                    swapIn(root, t.sid, staged)
+                }
+            } catch (e: IOException) {
+                throw ImportError(FAILED, "Could not save the store: ${e.message}")
+            } finally {
+                if (staged?.exists() == true) staged.deleteRecursively()
+            }
+        }
+
+        /** One index app's recipe text, or why it was skipped. */
+        private class Got(val text: String?, val skip: AppStoreCore.Skip?)
+
+        /**
+         * The recipes of an index, 4 at a time. An app whose server refuses it or whose recipe is too big
+         * is skipped; a transport failure, the deadline or the store's total size ends the whole import,
+         * so a connection that drops half-way never replaces a full copy with a partial one.
+         */
+        private fun downloadRecipes(entries: List<StoreSourceCore.IndexEntry>, deadline: Long, net: Net): List<Got> {
+            val bytes = AtomicLong()
+            val stop = AtomicReference<IOException?>()
+            val got = parallel(entries) { e ->
+                if (stop.get() != null) return@parallel Got(null, AppStoreCore.Skip.DOWNLOAD)
+                try {
+                    val (body, _) = net.bytes(e.composeUrl, AppStoreCore.MAX_RECIPE.toLong(), deadline)
+                    if (bytes.addAndGet(body.size.toLong()) > StoreSourceCore.MAX_ALL_RECIPES) {
+                        stop.compareAndSet(null, TooBig())
+                        Got(null, AppStoreCore.Skip.DOWNLOAD)
+                    } else {
+                        Got(String(body, Charsets.UTF_8), null)
+                    }
+                } catch (x: IOException) {
+                    if (transportFailure(x)) stop.compareAndSet(null, x)
+                    Got(null, if (x is TooBig) AppStoreCore.Skip.TOO_BIG else AppStoreCore.Skip.DOWNLOAD)
+                } catch (x: RuntimeException) {
+                    Got(null, AppStoreCore.Skip.DOWNLOAD)
+                }
+            }
+            stop.get()?.let { throw it }
+            return got
+        }
+
+        /**
+         * Fetches the kept apps' icons into [staged]. A missing, failed or non-raster icon is left
+         * out, as is any past the deadline, unless the live copy of store [sid] has an icon for the
+         * same app id: a refresh that fails to fetch an icon keeps the one it had.
+         */
+        private fun downloadIcons(
+            root: File, sid: String, staged: File, kept: List<Pair<StoreRecipe, String>>, urls: Map<String, String>,
+            deadline: Long, net: Net, log: (String) -> Unit,
+        ) {
+            val wanted = kept.mapIndexedNotNull { n, (recipe, _) -> urls[recipe.id]?.let { Triple(n, recipe.id, it) } }
+            if (wanted.isEmpty()) return
+            log("Downloading ${wanted.size} icons")
+            val previous = synchronized(LOCK) {
+                val live = File(root, sid)
+                source(live)?.apps?.withIndex()?.associate { (n, r) -> r.id to File(live, "$ICONS/$n") }
+            }.orEmpty()
+            val bytes = AtomicLong()
+            val reused = AtomicLong()
+            val saved = parallel(wanted) { (n, id, url) ->
+                val fetched = try {
+                    if (bytes.get() > MAX_ALL_ICONS) null
+                    else net.bytes(url, StoreSourceCore.MAX_ICON.toLong(), deadline).first.takeIf { sniffIcon(it) != null }
+                } catch (_: IOException) {
+                    null
+                } catch (_: RuntimeException) {
+                    null
+                }
+                val icon = fetched ?: previous[id]?.let { f -> synchronized(LOCK) { readFile(f, StoreSourceCore.MAX_ICON) } }
+                    ?.takeIf { sniffIcon(it) != null }?.also { reused.incrementAndGet() }
+                if (icon == null || bytes.addAndGet(icon.size.toLong()) > MAX_ALL_ICONS) return@parallel false
+                try {
+                    File(staged, "$ICONS/$n").writeBytes(icon)
+                    true
+                } catch (_: IOException) {
+                    false
+                }
+            }
+            log("Icons: ${saved.count { it }} of ${wanted.size}" + if (reused.get() > 0) ", ${reused.get()} kept from the last copy" else "")
+        }
+
+        private fun <T, R> parallel(items: List<T>, work: (T) -> R): List<R> {
+            if (items.isEmpty()) return emptyList()
+            val pool = Executors.newFixedThreadPool(THREADS) { r -> Thread(r, "app-store-import").apply { isDaemon = true } }
+            try {
+                return pool.invokeAll(items.map { Callable { work(it) } }).map { it.get() }
+            } finally {
+                pool.shutdownNow()
+            }
+        }
+
+        /**
+         * Downloads the archive to a temporary file under [tmp] first, so a dropped connection is a network error, not a bad
+         * archive. A `.zip` (CasaOS's own store, a codeload zip) is read as a zip, every other archive as a tar.gz.
+         */
+        private fun readArchive(tmp: File, url: String, deadline: Long): StoreSourceCore.Archive {
+            val zip = StoreSourceCore.isZip(url)
+            val file = try {
+                tmp.mkdirs()
+                File.createTempFile("app-store-", if (zip) ".zip" else ".tar.gz", tmp)
+            } catch (e: IOException) {
+                throw ImportError(FAILED, "Could not save the download: ${e.message}")
+            }
+            try {
+                val (c, _) = connect(url, deadline)
+                try {
+                    file.outputStream().use { disk ->
+                        // A full disk is not a network error.
+                        val out = object : OutputStream() {
+                            override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+                            override fun write(b: ByteArray, off: Int, len: Int) = try {
+                                disk.write(b, off, len)
+                            } catch (e: IOException) {
+                                throw ImportError(FAILED, "Could not save the download: ${e.message}")
+                            }
+                        }
+                        copyCapped(c, out, StoreSourceCore.MAX_DOWNLOAD, deadline)
+                    }
+                } finally {
+                    c.disconnect()
+                }
+                val body = file.inputStream().buffered()
+                return if (zip) StoreSourceCore.recipesFromZip(body) else StoreSourceCore.recipesFromTarGz(body)
+            } finally {
+                file.delete()
+            }
+        }
 
         // ---- HTTP: https only, at most 5 redirects, byte caps while reading, one deadline per import ----
 

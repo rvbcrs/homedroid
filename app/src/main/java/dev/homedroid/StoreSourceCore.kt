@@ -59,7 +59,8 @@ object StoreSourceCore {
 
     private val GITHUB = Regex("^/([\\w.-]+)/([\\w.-]+?)(?:\\.git)?(?:/tree/([\\w./-]+))?$")
     private val INDEX_ID = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-    private val RECIPE_ID = Regex("^[\\w.+-]{1,110}$")
+    /** ASCII only, as [INDEX_ID] and `ComposeAppsCore.STORE_APP`: on Android (ICU) `\w` would also take letters such as `é`. */
+    internal val RECIPE_ID = Regex("^[A-Za-z0-9_.+-]{1,110}$")
 
     private fun httpsUri(s: String): URI {
         val u = try {

@@ -12,6 +12,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.util.Random
+import java.util.regex.Pattern
 import java.util.zip.CRC32
 import java.util.zip.GZIPOutputStream
 import java.util.zip.ZipEntry
@@ -273,6 +274,26 @@ class StoreSourceCoreTest {
             file("r/Apps/ok/docker-compose.yml")
         }
         assertEquals(setOf("ok"), read(b).recipes.keys)
+    }
+
+    /**
+     * A recipe id is ASCII, like [ComposeAppsCore]'s `storeApp` rule, or the app would be listed and then refused at
+     * Install. Android's `java.util.regex` is ICU, where `\w` also matches letters such as `é`; compiling the rule with
+     * [Pattern.UNICODE_CHARACTER_CLASS] reads it as the phone does.
+     */
+    @Test fun recipeIdsAreAscii() {
+        val b = tgz {
+            file("r/Apps/café/docker-compose.yml")
+            file("r/Apps/приложение/docker-compose.yml")
+            file("r/Apps/٣/docker-compose.yml")
+            file("r/Apps/Ok_1.2+x-y/docker-compose.yml")
+        }
+        assertEquals(setOf("Ok_1.2+x-y"), read(b).recipes.keys)
+        val phone = Pattern.compile(StoreSourceCore.RECIPE_ID.pattern, Pattern.UNICODE_CHARACTER_CLASS)
+        for (id in listOf("café", "приложение", "٣", "ａｂｃ")) assertFalse(id, phone.matcher(id).matches())
+        assertTrue(phone.matcher("Ok_1.2+x-y").matches())
+        assertEquals("Ok_1.2+x-y", StoreSourceCore.recipeId("Apps/Ok_1.2+x-y/docker-compose.yml"))
+        assertNull(StoreSourceCore.recipeId("Apps/café/docker-compose.yml"))
     }
 
     @Test fun linkWithBogusSizeDoesNotDesync() {

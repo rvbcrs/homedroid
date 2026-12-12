@@ -1,5 +1,6 @@
 package dev.homedroid
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -12,6 +13,11 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.URI
+import java.net.UnknownHostException
+import java.util.Collections
 
 class AppStoreTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -154,6 +160,203 @@ class AppStoreTest {
         assertFalse(AppStore.transportFailure(AppStore.Refused("HTTP 404 from example.com")))
         assertFalse(AppStore.transportFailure(AppStore.Refused("more than 5 redirects")))
         assertFalse(AppStore.transportFailure(AppStore.TooBig()))
+    }
+
+    // ---- The import job (AppStore.runImport), with a stand-in network ----
+
+    /**
+     * Answers by URL: a String or ByteArray is the body, an [IOException] is thrown, an [StoreSourceCore.Archive]
+     * is an archive's recipes, and any other URL is an HTTP 404. [onAsk] runs before each answer.
+     */
+    private class FakeNet(private val answers: Map<String, Any>, private val onAsk: (String) -> Unit = {}) : AppStore.Net {
+        val asked: MutableList<String> = Collections.synchronizedList(ArrayList())
+
+        private fun answer(url: String): Any {
+            asked.add(url)
+            onAsk(url)
+            val a = answers[url] ?: throw AppStore.Refused("HTTP 404 from ${URI(url).host}")
+            if (a is IOException) throw a
+            return a
+        }
+
+        override fun bytes(url: String, cap: Long, deadline: Long): Pair<ByteArray, String> = when (val a = answer(url)) {
+            is String -> a.toByteArray() to url
+            is ByteArray -> a to url
+            else -> error("not a body: $url")
+        }
+
+        override fun archive(url: String, deadline: Long) = answer(url) as StoreSourceCore.Archive
+    }
+
+    private val indexUrl = "https://store.example/index.json"
+    private val indexSid = StoreSourceCore.sourceId(indexUrl)
+
+    /** A recipe that passes the import filter on arm64, unless [arch] or [privileged] say otherwise. */
+    private fun casa(title: String, arch: String = "arm64", privileged: Boolean = false, tested: Boolean = false) =
+        "services:\n  web:\n    image: nginx:1.27\n" + (if (privileged) "    privileged: true\n" else "") +
+            "x-casaos:\n  title: $title\n  architectures: [$arch]\n" +
+            (if (tested) "x-homedroid:\n  tested: \"2026-12-12\"\n  abis: [arm64-v8a]\n  device: a phone\n" else "")
+
+    /** index.json for [ids], each with `<id>.yml` and `<id>.png` beside it. */
+    private fun index(vararg ids: String) =
+        JSONObject().put("apps", JSONArray(ids.map { JSONObject().put("id", it).put("compose_url", "$it.yml").put("icon", "$it.png") })).toString()
+
+    private fun at(name: String) = "https://store.example/$name"
+
+    private fun run(root: File, net: AppStore.Net, refresh: Boolean = false, url: String = indexUrl, log: MutableList<String> = ArrayList()) =
+        AppStore.runImport(root, AppStore.Target(StoreSourceCore.sourceId(url), url, "Example", refresh), "arm64", "UTC", net, { log.add(it) })
+
+    private fun importFails(root: File, net: AppStore.Net, refresh: Boolean = false, url: String = indexUrl): String = try {
+        run(root, net, refresh, url)
+        fail("the import did not fail")
+        ""
+    } catch (e: AppStore.ImportError) {
+        e.code
+    }
+
+    /** The store as it is listed: its app ids and titles. */
+    private fun listed(root: File, sid: String = indexSid) = AppStore.readSource(File(root, sid))!!.apps.map { "${it.id}:${it.title}" }
+
+    /** A store of a, b and c, as a first import leaves it. */
+    private fun oldStore(root: File) {
+        run(root, FakeNet(mapOf(indexUrl to index("a", "b", "c"), at("a.yml") to casa("A"), at("b.yml") to casa("B"), at("c.yml") to casa("C"))))
+        assertEquals(listOf("a:A", "b:B", "c:C"), listed(root))
+    }
+
+    @Test fun networkDropMidImportKeepsOldStore() {
+        val root = tmp.newFolder("app-store")
+        oldStore(root)
+        val before = File(root, "$indexSid/source.json").readText()
+        // The refresh: the second app's download drops the connection.
+        val net = FakeNet(mapOf(
+            indexUrl to index("a", "b", "c"),
+            at("a.yml") to casa("A2"), at("b.yml") to SocketException("Connection reset"), at("c.yml") to casa("C2"),
+        ))
+        assertEquals("store_network", importFails(root, net, refresh = true))
+        assertEquals(listOf("a:A", "b:B", "c:C"), listed(root))
+        assertEquals(before, File(root, "$indexSid/source.json").readText())
+        assertEquals("compose old", "A", AppStoreCore.read("a", File(root, "$indexSid/recipes/0.yml").readText())!!.title)
+        assertEquals(listOf(indexSid), root.list()!!.toList())
+        // The same for a timeout and for the deadline.
+        for (e in listOf(SocketTimeoutException("Read timed out"), AppStore.Late())) {
+            val n = FakeNet(mapOf(indexUrl to index("a", "b"), at("a.yml") to casa("A3"), at("b.yml") to e))
+            assertEquals(e.toString(), "store_network", importFails(root, n, refresh = true))
+            assertEquals(listOf("a:A", "b:B", "c:C"), listed(root))
+        }
+    }
+
+    @Test fun skipsAreCountedPerBucket() {
+        val root = tmp.newFolder("app-store")
+        val log = ArrayList<String>()
+        val net = FakeNet(mapOf(
+            indexUrl to index("ok", "gone", "x86", "root", "huge", "junk"),
+            at("ok.yml") to casa("Ok"), // gone.yml answers HTTP 404
+            at("x86.yml") to casa("X86", arch = "amd64"), at("root.yml") to casa("Root", privileged = true),
+            at("huge.yml") to AppStore.TooBig(), at("junk.yml") to "just: text\n",
+        ))
+        run(root, net, log = log)
+        assertEquals(listOf("ok:Ok"), listed(root))
+        val summary = AppStore.readSource(File(root, indexSid))!!.meta.getJSONObject("summary")
+        assertEquals(6, summary.getInt("total"))
+        assertEquals(1, summary.getInt("kept"))
+        val skipped = summary.getJSONObject("skipped")
+        assertEquals(listOf(1, 1, 1, 1, 1), listOf("arch", "refused", "privileged", "tooBig", "download").map(skipped::getInt))
+        assertTrue(log.toString(), log.contains("Imported 1 of 6 apps. 5 skipped: 1 not for this processor, 1 refused by the compose check, " +
+            "1 privileged, 1 too big, 1 could not be downloaded."))
+        // Every recipe was asked for once, past the 404 and the oversized one.
+        assertEquals(6, net.asked.count { it.endsWith(".yml") })
+    }
+
+    @Test fun noKeptAppIsStoreEmptyAndKeepsOldStore() {
+        val root = tmp.newFolder("app-store")
+        oldStore(root)
+        val net = FakeNet(mapOf(indexUrl to index("a", "b"), at("a.yml") to casa("A2", arch = "amd64"), at("b.yml") to casa("B2", privileged = true)))
+        assertEquals("store_empty", importFails(root, net, refresh = true))
+        assertEquals(listOf("a:A", "b:B", "c:C"), listed(root))
+        // An add that keeps nothing leaves nothing behind.
+        val other = "https://other.example/index.json"
+        val empty = FakeNet(mapOf(other to "{\"apps\": [{\"id\": \"a\", \"compose_url\": \"a.yml\"}]}", "https://other.example/a.yml" to casa("A", arch = "amd64")))
+        assertEquals("store_empty", importFails(root, empty, url = other))
+        assertEquals(listOf(indexSid), root.list()!!.toList())
+    }
+
+    @Test fun refreshOfRemovedStoreIsStoreMissing() {
+        val root = tmp.newFolder("app-store")
+        oldStore(root)
+        // The user removes the store while its refresh downloads.
+        val net = FakeNet(mapOf(indexUrl to index("a"), at("a.yml") to casa("A2"))) { url ->
+            if (url == indexUrl) assertTrue(AppStore.remove(root, indexSid))
+        }
+        assertEquals("store_missing", importFails(root, net, refresh = true))
+        assertFalse(File(root, indexSid).exists())
+        assertEquals(emptyList<String>(), root.list()!!.filter { it.startsWith(indexSid) })
+        // An add of the same address after that is a new store.
+        run(root, FakeNet(mapOf(indexUrl to index("a"), at("a.yml") to casa("A3"))))
+        assertEquals(listOf("a:A3"), listed(root))
+    }
+
+    @Test fun externalTestedClaimIsStripped() {
+        val claim = casa("Claims", tested = true)
+        assertNotNull("the fixture carries a Tested record", AppStoreCore.read("a", claim)!!.tested)
+        val root = tmp.newFolder("app-store")
+        run(root, FakeNet(mapOf(indexUrl to index("a"), at("a.yml") to claim)))
+        val kept = AppStore.readSource(File(root, indexSid))!!.apps.single()
+        assertNull(kept.tested)
+        assertEquals("external", AppStoreCore.label(kept, false, "arm64"))
+        // The recipe text itself is kept as the store sent it.
+        assertEquals(claim, File(root, "$indexSid/recipes/0.yml").readText())
+        // The same through an archive.
+        val archiveUrl = "https://store.example/store.tar.gz"
+        val sid = StoreSourceCore.sourceId(archiveUrl)
+        run(root, FakeNet(mapOf(archiveUrl to StoreSourceCore.Archive(mapOf("a" to claim, "b" to casa("B")), setOf("big")))), url = archiveUrl)
+        val fromArchive = AppStore.readSource(File(root, sid))!!
+        assertEquals(listOf(null, null), fromArchive.apps.map { it.tested })
+        assertEquals(1, fromArchive.meta.getJSONObject("summary").getJSONObject("skipped").getInt("tooBig"))
+    }
+
+    /** Ruling R21: the store's own address answering with an HTTP status is not a store; a dropped connection is the network. */
+    @Test fun storeAddressRefusalIsNotCasaos() {
+        val root = tmp.newFolder("app-store")
+        val archiveUrl = "https://github.com/someone/no-such-repo"
+        assertEquals("store_not_casaos", importFails(root, FakeNet(emptyMap()), url = indexUrl))
+        assertEquals("store_not_casaos", importFails(root, FakeNet(emptyMap()), url = archiveUrl))
+        assertEquals("store_not_casaos", importFails(root, FakeNet(mapOf(indexUrl to AppStore.Refused("more than 5 redirects")))))
+        val codeload = StoreSourceCore.sourceUrl(archiveUrl)
+        for (e in listOf(UnknownHostException("store.example"), SocketException("Connection reset"), AppStore.Late())) {
+            assertEquals(e.toString(), "store_network", importFails(root, FakeNet(mapOf(indexUrl to e))))
+            assertEquals(e.toString(), "store_network", importFails(root, FakeNet(mapOf(codeload to e)), url = archiveUrl))
+        }
+        assertEquals("store_too_big", importFails(root, FakeNet(mapOf(indexUrl to AppStore.TooBig()))))
+        assertEquals(emptyList<String>(), root.list()!!.toList())
+    }
+
+    @Test fun refreshKeepsIconsItCouldNotFetch() {
+        val root = tmp.newFolder("app-store")
+        val png2 = png.copyOf().also { it[20] = 2 }
+        val jpeg = byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0xe0.toByte()) + ByteArray(16)
+        run(root, FakeNet(mapOf(
+            indexUrl to index("a", "b", "c"), at("a.yml") to casa("A"), at("b.yml") to casa("B"), at("c.yml") to casa("C"),
+            at("a.png") to png, at("b.png") to png, at("c.png") to jpeg,
+        )))
+        val live = File(root, indexSid)
+        assertTrue(png.contentEquals(File(live, "icons/0").readBytes()))
+        // The refresh: a's icon misses the deadline, b's is new, c's is now an SVG, and d is new without one.
+        val log = ArrayList<String>()
+        run(root, FakeNet(mapOf(
+            indexUrl to index("d", "a", "b", "c"), at("a.yml") to casa("A"), at("b.yml") to casa("B"), at("c.yml") to casa("C"), at("d.yml") to casa("D"),
+            at("a.png") to AppStore.Late(), at("b.png") to png2, at("c.png") to "<svg/>", at("d.png") to SocketTimeoutException("Read timed out"),
+        )), refresh = true, log = log)
+        assertEquals(listOf("d:D", "a:A", "b:B", "c:C"), listed(root))
+        assertFalse("d had no icon to keep", File(live, "icons/0").exists())
+        assertTrue("a keeps its icon", png.contentEquals(File(live, "icons/1").readBytes()))
+        assertTrue("b gets its new icon", png2.contentEquals(File(live, "icons/2").readBytes()))
+        assertTrue("c keeps its raster icon", jpeg.contentEquals(File(live, "icons/3").readBytes()))
+        assertTrue(log.toString(), log.contains("Icons: 3 of 4, 2 kept from the last copy"))
+        // A first import has no copy to keep icons from: an icon past the deadline is left out.
+        val other = "https://other.example/index.json"
+        val sid = StoreSourceCore.sourceId(other)
+        run(root, FakeNet(mapOf(other to index("a"), "https://other.example/a.yml" to casa("A"), "https://other.example/a.png" to AppStore.Late())), url = other)
+        assertFalse(File(root, "$sid/icons/0").exists())
     }
 
     @Test fun storeNames() {
