@@ -111,12 +111,12 @@ const STORE_TZ = 'Europe/Amsterdam';
 const STORE_LIMIT = 20;
 /** The compose text of a store app; the generated .env is made on read (storeAppJson). */
 const storeCompose = (id, image, port) => `name: ${id}\nservices:\n  ${id}:\n    image: ${image}\n    restart: unless-stopped\n    ports:\n      - '${port}:${port}'\n    volumes:\n      - ./data:/data\n`;
-const storeApp = (source, id, title, tagline, category, label, image, port) => ({id, source, title, tagline, category, label, installed: false, compose: storeCompose(id, image, port)});
+const storeApp = (source, id, title, tagline, category, label, image, port, portMap) => ({id, source, title, tagline, category, label, ...(portMap === undefined ? {} : {portMap}), installed: false, compose: storeCompose(id, image, port)});
 function createStore() {
   return {
     sources: [{id: 'homedroid', name: 'Homedroid', builtin: true}],
     apps: [
-      storeApp('homedroid', 'uptime-kuma', 'Uptime Kuma', 'Watch your sites and services', 'Monitoring', 'tested', 'louislam/uptime-kuma:1.23.16', 3001),
+      storeApp('homedroid', 'uptime-kuma', 'Uptime Kuma', 'Watch your sites and services', 'Monitoring', 'tested', 'louislam/uptime-kuma:1.23.16', 3001, 3001),
       storeApp('homedroid', 'vaultwarden', 'Vaultwarden', 'A Bitwarden-compatible password server', 'Security', 'tested', 'vaultwarden/server:1.32.7', 8080),
       storeApp('homedroid', 'gitea', 'Gitea', 'A small self-hosted Git service', 'Developer', 'homedroid', 'gitea/gitea:1.22.6', 3000),
     ],
@@ -130,7 +130,7 @@ function storeImport(url) {
     storeApp(id, 'paperless-ngx', 'Paperless-ngx', 'Scan, index and archive documents', 'Documents', 'external', 'paperlessngx/paperless-ngx:2.13.5', 8000),
     storeApp(id, 'evil', '<img src=x onerror=alert(1)>Evil', '<b>bold</b> tagline', '<script>x</script>', 'external', 'example/evil:1.0.0', 8081),
   ];
-  return {source: {id, name: 'BigBear', url, builtin: false, checkedAt: Math.floor(now() / 1000), summary: {total: 5, kept: apps.length, skipped: {arch: 1, refused: 1}}}, apps};
+  return {source: {id, name: 'BigBear', url, builtin: false, checkedAt: Math.floor(now() / 1000), summary: {total: 5, kept: apps.length, skipped: {arch: 1, refused: 1, privileged: 0, tooBig: 0, download: 0}}}, apps};
 }
 /** GET store: the sources with their counts, then the apps; an app is installed when a compose module holds its storeApp. */
 function storeJson(p) {
@@ -143,7 +143,7 @@ function storeJson(p) {
 /** GET store/app/<source>/<id>, or null for an unknown app. */
 function storeAppJson(p, source, id) {
   const a = p.store.apps.find(x => x.source === source && x.id === id);
-  return a && {title: a.title, compose: a.compose, files: {'.env': `AppID=${id.toLowerCase().replace(/[^a-z0-9-]/g, '-')}\nPUID=1000\nPGID=1000\nTZ=${STORE_TZ}\n`}, storeApp: `${source}/${id}`};
+  return a && {title: a.title, compose: a.compose, ...('portMap' in a ? {portMap: a.portMap} : {}), files: {'.env': `AppID=${id.toLowerCase().replace(/[^a-z0-9-]/g, '-')}\nPUID=1000\nPGID=1000\nTZ=${STORE_TZ}\n`}, storeApp: `${source}/${id}`};
 }
 
 // ---- A phone -------------------------------------------------------------------------------

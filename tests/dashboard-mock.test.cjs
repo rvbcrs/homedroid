@@ -984,6 +984,8 @@ test('store lists own apps', async t => {
   assert.deepEqual(data.apps.map(a => [a.id, a.source, a.label, a.installed]),
     [['uptime-kuma', 'homedroid', 'tested', false], ['vaultwarden', 'homedroid', 'tested', false], ['gitea', 'homedroid', 'homedroid', false]]);
   for (const a of data.apps) for (const k of ['title', 'tagline', 'category']) assert.equal(typeof a[k], 'string', a.id + k);
+  // Only Uptime Kuma has a portMap, for the Open-port preset.
+  assert.deepEqual(data.apps.map(a => [a.id, a.portMap]), [['uptime-kuma', 3001], ['vaultwarden', undefined], ['gitea', undefined]]);
   // The same answer under a cluster member, and a member's store is its own.
   const member = f.server.state.members[0];
   assert.deepEqual((await f.request(`nodes/${member.id}/store`)).data, data);
@@ -1004,7 +1006,7 @@ test('adding a store runs a job and lists its apps', async t => {
   assert.match(added.id, /^[0-9a-f]{12}$/);
   assert.deepEqual([added.name, added.url, added.builtin, added.count], ['BigBear', STORE_URL, false, 3]);
   assert.equal(typeof added.checkedAt, 'number');
-  assert.deepEqual(added.summary, {total: 5, kept: 3, skipped: {arch: 1, refused: 1}});
+  assert.deepEqual(added.summary, {total: 5, kept: 3, skipped: {arch: 1, refused: 1, privileged: 0, tooBig: 0, download: 0}});
   const external = data.apps.filter(a => a.source === added.id);
   assert.equal(external.length, 3);
   assert.ok(external.every(a => a.label === 'external'));
@@ -1062,10 +1064,11 @@ test('store app gives compose and env, and an added module keeps storeApp', asyn
   const f = await fixture(t);
   const {status, data} = await f.request('store/app/homedroid/uptime-kuma');
   assert.equal(status, 200);
-  assert.equal(data.title, 'Uptime Kuma'); assert.equal(data.storeApp, 'homedroid/uptime-kuma');
+  assert.equal(data.title, 'Uptime Kuma'); assert.equal(data.portMap, 3001); assert.equal(data.storeApp, 'homedroid/uptime-kuma');
   assert.match(data.compose, /^services:/m);
   assert.deepEqual(Object.keys(data.files), ['.env']);
   assert.match(data.files['.env'], /^AppID=uptime-kuma\nPUID=1000\nPGID=1000\nTZ=\S+\n$/);
+  assert.equal('portMap' in (await f.request('store/app/homedroid/gitea')).data, false);
   const missing = await f.request('store/app/homedroid/nope');
   assert.deepEqual([missing.status, missing.data.code], [404, 'store_app_missing']);
   assert.equal((await f.request('store/app/zzzzzzzzzzzz/nope')).data.code, 'store_app_missing');
