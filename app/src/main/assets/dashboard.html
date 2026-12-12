@@ -266,6 +266,20 @@ pre { margin: 0; background: var(--code); border-radius: var(--r-sm); padding: 1
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { display: inline-flex; align-items: center; gap: 5px; font-size: calc(12px * var(--fs)); color: var(--muted); background: var(--surface-2); border: 1px solid var(--line); border-radius: 6px; padding: 1px 7px; max-width: 100%; }
 .chip svg.i { width: 13px; height: 13px; }
+.store-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+.store-bar input[type="search"] { flex: 1 1 14rem; max-width: 22rem; width: auto; }
+.store-bar select { flex: 0 1 13rem; width: auto; min-width: 0; }
+.store-tile { display: flex; align-items: flex-start; gap: 12px; width: 100%; text-align: start; font: inherit; color: inherit; cursor: pointer; }
+.store-tile:hover, .store-tile:focus-visible { border-color: var(--accent); }
+.store-tile .avatar { background: var(--surface-2); color: var(--text-2); overflow: hidden; }
+.store-tile .avatar img { width: 100%; height: 100%; object-fit: contain; }
+.store-tile .st-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.store-tile .st-title { font-weight: 600; }
+.store-tile .st-tag { color: var(--muted); font-size: var(--text-sm); }
+.store-tile .chips { margin-top: 2px; }
+.store-src { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.store-src .row { align-items: center; gap: 8px; }
+.store-src .hint { overflow-wrap: anywhere; }
 .mod-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 4px; min-height: 34px; }
 .mod-foot .btn.ghost:not(.icon) { padding: 0 8px; }
 .job { margin-bottom: 20px; overflow: hidden; }
@@ -1467,16 +1481,20 @@ html[data-skin^="el-capitane"] * { scrollbar-width: thin; scrollbar-color: color
 
     <section data-view="modules" class="hidden">
       <div class="page-head"><div><h1>Modules</h1><div class="sub">Your server, built around you. Enable services and install apps as you need them.</div></div></div>
+      <div id="modTabs"></div>
       <div id="jobBox"></div>
-      <input id="modSearch" type="search" data-input="modSearch" style="max-width:18rem">
-      <p id="modNoMatches" class="hint hidden" role="status"></p>
-      <h2 id="modCoreHeading">Built-in</h2>
-      <div class="grid" id="modCore"></div>
-      <div class="section-head" id="modAppsHeading">
-        <h2>Apps</h2>
-        <div class="acts" id="modAppsActs"></div>
+      <div id="modListView">
+        <input id="modSearch" type="search" data-input="modSearch" style="max-width:18rem">
+        <p id="modNoMatches" class="hint hidden" role="status"></p>
+        <h2 id="modCoreHeading">Built-in</h2>
+        <div class="grid" id="modCore"></div>
+        <div class="section-head" id="modAppsHeading">
+          <h2>Apps</h2>
+          <div class="acts" id="modAppsActs"></div>
+        </div>
+        <div class="grid" id="modApps"></div>
       </div>
-      <div class="grid" id="modApps"></div>
+      <div id="modStoreView" class="hidden"><div id="storeBar"></div><div id="storeGrid"></div></div>
     </section>
 
     <section data-view="settings" class="hidden">
@@ -2371,6 +2389,7 @@ function route() {
   if (tab === 'camera' && t !== 'camera') { stopListening(); closeLive(); }
   if (tab === 'cameras' && t !== 'cameras') stopWall();
   tab = t in POLL ? t : 'overview';
+  modRoute(tab === 'modules' ? rest[0] : undefined);
   if (tab === 'settings') { settingsLoaded = false; settingsDirty.clear(); $('#settingsMessage').textContent = ''; }
   $$('[data-tab]').forEach(a => a.dataset.tab === tab ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   $('.nav a[aria-current="page"]')?.scrollIntoView({block: 'nearest'});
@@ -3516,6 +3535,28 @@ const customModuleCopy = {
     errPinsBad: 'The image pins are not valid. Check the file again.',
     errUiPort: 'Choose a published port of the compose file for the Open button, or none.',
     errComposeBad: 'The compose module could not be prepared. Check it again.',
+    // The App store tab of the Modules page and its Sources dialog. Titles, taglines, categories and store names come from the stores and are never translated.
+    tabModules: 'Modules', tabStore: 'App store', tabsLabel: 'Modules sections',
+    storeSearch: 'Search apps', storeCategories: 'All categories', storeSourcesLabel: 'All sources', storeSourcesBtn: 'Sources…',
+    storeTested: 'Tested', storeHomedroid: 'Homedroid', storeInstalled: 'Installed',
+    storeAddHint: 'Add a store to see more apps.', storeNoResults: 'No apps match your search.', storeNoApps: 'This store has no apps yet.',
+    sourcesTitle: 'App store sources', sourcesHint: 'Apps come from these stores. Nothing is downloaded until you add or refresh a store.',
+    sourceOwn: 'Built in. Always on.', sourceApps: 'Apps: {count}', sourceChecked: 'Last refreshed: {when}', sourceNever: 'Not refreshed yet',
+    refresh: 'Refresh', removeStore: 'Remove', removeTitle: 'Remove {name}?', removeText: 'Its apps leave the app store. Modules you already installed from it keep running.', removed: '{name} removed',
+    addStore: 'Add store', storeUrl: 'Store address', storeUrlHint: 'The https address of a CasaOS app store: a GitHub repository, a .tar.gz archive or an index.json.', storeUrlPlaceholder: 'https://…',
+    suggestions: 'Suggested stores', suggestionsHint: 'Tap one to fill in the address. Nothing is downloaded until you press Add store.', close: 'Close',
+    storeStarted: 'Importing the store', refreshStarted: 'Refreshing {name}',
+    storeSummary: 'Apps imported: {kept} of {total}. Skipped: {skipped} ({arch} not for this processor, {refused} refused by the compose check, {privileged} privileged, {tooBig} too big, {download} could not be downloaded).',
+    errStoreUrlBad: 'Enter the https address of an app store.',
+    errStoreTooBig: 'This store is too big to import.',
+    errStoreNotCasaos: 'This address is not a CasaOS app store.',
+    errStoreEmpty: 'This store has no apps that can run on this phone.',
+    errStoreDuplicate: 'That store is already added.',
+    errStoreLimit: 'You can add up to 20 stores.',
+    errStoreMissing: 'This store is no longer on the phone.',
+    errStoreAppMissing: 'This app is no longer in the store.',
+    errStoreAppBad: 'The store app this module comes from is not valid',
+    errStoreNetwork: 'Could not reach the store. Check the connection and try again.',
     // Report lines by ComposeCore.CODES code, filled from the line's params.
     composeCodes: {
       yaml_alias: 'An alias names an anchor that is not defined.',
@@ -3655,6 +3696,28 @@ const customModuleCopy = {
     errPinsBad: 'As fixações de imagem não são válidas. Verifique o arquivo de novo.',
     errUiPort: 'Escolha uma porta publicada do arquivo compose para o botão Abrir, ou nenhuma.',
     errComposeBad: 'Não foi possível preparar o módulo compose. Verifique-o de novo.',
+    // Aba Loja de apps da página Módulos e o diálogo de fontes. Títulos, descrições, categorias e nomes de lojas vêm das lojas e nunca são traduzidos.
+    tabModules: 'Módulos', tabStore: 'Loja de apps', tabsLabel: 'Seções de módulos',
+    storeSearch: 'Buscar apps', storeCategories: 'Todas as categorias', storeSourcesLabel: 'Todas as fontes', storeSourcesBtn: 'Fontes…',
+    storeTested: 'Testado', storeHomedroid: 'Homedroid', storeInstalled: 'Instalado',
+    storeAddHint: 'Adicione uma loja para ver mais apps.', storeNoResults: 'Nenhum app corresponde à busca.', storeNoApps: 'Esta loja ainda não tem apps.',
+    sourcesTitle: 'Fontes da loja de apps', sourcesHint: 'Os apps vêm destas lojas. Nada é baixado até você adicionar ou atualizar uma loja.',
+    sourceOwn: 'Incluída. Sempre ativa.', sourceApps: 'Apps: {count}', sourceChecked: 'Última atualização: {when}', sourceNever: 'Ainda não atualizada',
+    refresh: 'Atualizar', removeStore: 'Remover', removeTitle: 'Remover {name}?', removeText: 'Os apps dela saem da loja de apps. Os módulos que você já instalou a partir dela continuam funcionando.', removed: '{name} removida',
+    addStore: 'Adicionar loja', storeUrl: 'Endereço da loja', storeUrlHint: 'O endereço https de uma loja de apps CasaOS: um repositório do GitHub, um arquivo .tar.gz ou um index.json.', storeUrlPlaceholder: 'https://…',
+    suggestions: 'Lojas sugeridas', suggestionsHint: 'Toque em uma para preencher o endereço. Nada é baixado até você tocar em Adicionar loja.', close: 'Fechar',
+    storeStarted: 'Importando a loja', refreshStarted: 'Atualizando {name}',
+    storeSummary: 'Apps importados: {kept} de {total}. Ignorados: {skipped} ({arch} não são para este processador, {refused} recusados pela verificação do compose, {privileged} privilegiados, {tooBig} grandes demais, {download} não puderam ser baixados).',
+    errStoreUrlBad: 'Informe o endereço https de uma loja de apps.',
+    errStoreTooBig: 'Esta loja é grande demais para importar.',
+    errStoreNotCasaos: 'Este endereço não é uma loja de apps CasaOS.',
+    errStoreEmpty: 'Esta loja não tem apps que possam rodar neste celular.',
+    errStoreDuplicate: 'Essa loja já foi adicionada.',
+    errStoreLimit: 'Você pode adicionar até 20 lojas.',
+    errStoreMissing: 'Esta loja não está mais no celular.',
+    errStoreAppMissing: 'Este app não está mais na loja.',
+    errStoreAppBad: 'O app da loja de onde este módulo vem não é válido',
+    errStoreNetwork: 'Não foi possível acessar a loja. Verifique a conexão e tente de novo.',
     composeCodes: {
       yaml_alias: 'Um alias cita uma âncora que não foi definida.',
       yaml_complex_key: 'Chaves de mapeamento complexas não são aceitas.',
@@ -3794,6 +3857,28 @@ const customModuleCopy = {
     errPinsBad: 'تثبيتات الصور غير صالحة. تحقّق من الملف مرة أخرى.',
     errUiPort: 'اختر منفذًا منشورًا من ملف compose لزر الفتح، أو لا شيء.',
     errComposeBad: 'تعذّر تجهيز وحدة compose. تحقّق منها مرة أخرى.',
+    // تبويب متجر التطبيقات في صفحة الوحدات ونافذة المصادر. عناوين التطبيقات ووصفها وفئاتها وأسماء المتاجر تأتي من المتاجر نفسها ولا تُترجم.
+    tabModules: 'الوحدات', tabStore: 'متجر التطبيقات', tabsLabel: 'أقسام الوحدات',
+    storeSearch: 'البحث في التطبيقات', storeCategories: 'كل الفئات', storeSourcesLabel: 'كل المصادر', storeSourcesBtn: 'المصادر…',
+    storeTested: 'مجرَّب', storeHomedroid: 'Homedroid', storeInstalled: 'مثبَّت',
+    storeAddHint: 'أضف متجرًا لرؤية المزيد من التطبيقات.', storeNoResults: 'لا توجد تطبيقات مطابقة للبحث.', storeNoApps: 'لا توجد تطبيقات في هذا المتجر بعد.',
+    sourcesTitle: 'مصادر متجر التطبيقات', sourcesHint: 'تأتي التطبيقات من هذه المتاجر. لا يُنزَّل شيء حتى تضيف متجرًا أو تحدّثه.',
+    sourceOwn: 'مضمَّن. يعمل دائمًا.', sourceApps: 'التطبيقات: {count}', sourceChecked: 'آخر تحديث: {when}', sourceNever: 'لم يُحدَّث بعد',
+    refresh: 'تحديث', removeStore: 'إزالة', removeTitle: 'إزالة {name}؟', removeText: 'تغادر تطبيقاته متجر التطبيقات. تبقى الوحدات التي ثبّتّها منه قيد التشغيل.', removed: 'تمت إزالة {name}',
+    addStore: 'إضافة متجر', storeUrl: 'عنوان المتجر', storeUrlHint: 'عنوان https لمتجر تطبيقات CasaOS: مستودع GitHub أو أرشيف .tar.gz أو ملف index.json.', storeUrlPlaceholder: 'https://…',
+    suggestions: 'متاجر مقترحة', suggestionsHint: 'اضغط على أحدها لملء العنوان. لا يُنزَّل شيء حتى تضغط على إضافة متجر.', close: 'إغلاق',
+    storeStarted: 'جارٍ استيراد المتجر', refreshStarted: 'جارٍ تحديث {name}',
+    storeSummary: 'التطبيقات المستوردة: {kept} من {total}. المتجاهَلة: {skipped} ({arch} ليست لهذا المعالج، {refused} رفضها فحص compose، {privileged} ذات صلاحيات مرتفعة، {tooBig} كبيرة جدًا، {download} تعذّر تنزيلها).',
+    errStoreUrlBad: 'أدخل عنوان https لمتجر تطبيقات.',
+    errStoreTooBig: 'هذا المتجر أكبر من أن يُستورد.',
+    errStoreNotCasaos: 'هذا العنوان ليس متجر تطبيقات CasaOS.',
+    errStoreEmpty: 'لا يحتوي هذا المتجر على تطبيقات يمكن تشغيلها على هذا الهاتف.',
+    errStoreDuplicate: 'هذا المتجر مضاف بالفعل.',
+    errStoreLimit: 'يمكنك إضافة ما يصل إلى 20 متجرًا.',
+    errStoreMissing: 'لم يعد هذا المتجر على الهاتف.',
+    errStoreAppMissing: 'لم يعد هذا التطبيق في المتجر.',
+    errStoreAppBad: 'تطبيق المتجر الذي تأتي منه هذه الوحدة غير صالح',
+    errStoreNetwork: 'تعذّر الوصول إلى المتجر. تحقّق من الاتصال وحاول مرة أخرى.',
     composeCodes: {
       yaml_alias: 'يشير اسم مستعار (alias) إلى مرساة (anchor) غير معرّفة.',
       yaml_complex_key: 'مفاتيح الربط المعقدة غير مدعومة.',
@@ -3874,7 +3959,11 @@ const CUSTOM_ERRORS = {ref_bad: 'errRefBad', ref_floating: 'errRefFloating', no_
   // The compose calls (ComposeModules.kt). Their name_bad is the module name, as above; the report's own
   // name_bad line is composeCodes.name_bad.
   compose_refused: 'errComposeRefused', too_big: 'errTooBig', files_bad: 'errFilesBad', pins_bad: 'errPinsBad',
-  ui_port_bad: 'errUiPort', compose_bad: 'errComposeBad'};
+  ui_port_bad: 'errUiPort', compose_bad: 'errComposeBad',
+  // The store calls (AppStore.kt) and the store app a compose module records.
+  store_url_bad: 'errStoreUrlBad', store_too_big: 'errStoreTooBig', store_not_casaos: 'errStoreNotCasaos', store_empty: 'errStoreEmpty',
+  store_duplicate: 'errStoreDuplicate', store_limit: 'errStoreLimit', store_missing: 'errStoreMissing', store_app_missing: 'errStoreAppMissing',
+  store_app_bad: 'errStoreAppBad', store_network: 'errStoreNetwork'};
 /** Who holds a refused port when it is not a module or deployment name (CustomAppsCore.OWNER_*). */
 const CUSTOM_PORT_OWNERS = {builtin: 'ownerBuiltin', homedroid: 'ownerHomedroid', phone: 'ownerPhone'};
 const CUSTOM_WARNINGS = {no_port: 'warnNoPort', many_ports: 'warnManyPorts', low_port: 'warnLowPort',
@@ -4079,7 +4168,7 @@ function customFormValues(form) {
  * (a compose module opens its Compose tab and is checked again first). A refusal stays in the dialog,
  * with what was typed.
  */
-async function customModuleDialog(id) {
+async function customModuleDialog(id, preset) {
   const locale = moduleConnectionLocale(), copy = customModuleCopy[locale], at = node;
   let stored = null;
   if (id !== undefined) {
@@ -4197,7 +4286,8 @@ async function customModuleDialog(id) {
           const r = await api(`modules/custom/${encodeURIComponent(id)}`, {method: 'POST', body, at});
           finish(customFill(r.updating ? copy.updating : copy.saved, {name: body.name}));
         } else {
-          await api('modules/custom', {method: 'POST', body, at});
+          // A module made from a store tile remembers where it came from, so the tile reads Installed.
+          await api('modules/custom', {method: 'POST', body: {...body, ...(preset?.storeApp ? {storeApp: preset.storeApp} : {})}, at});
           finish(customFill(copy.adding, {name: body.name}));
         }
       } catch (x) {
@@ -4229,6 +4319,10 @@ async function customModuleDialog(id) {
   if (composeStored) {
     compose = {...compose, compose: stored.compose || '', files: stored.files || {}, name: stored.name, uiPort: stored.uiPort ?? null};
     composeStep();
+  } else if (preset) {
+    // A store tile: its recipe and generated .env on the Compose tab, checked as soon as the dialog shows.
+    compose = {...compose, compose: preset.compose, files: preset.files, name: preset.name, uiPort: preset.uiPort ?? null};
+    composeStep();
   } else if (stored) {
     step2({name: stored.name, image: stored.image, port: stored.port ?? null, web: !!stored.web, volumes: stored.volumes || [],
       env: stored.env || {}, commandLine: stored.commandLine || '', size: stored.size});
@@ -4236,7 +4330,7 @@ async function customModuleDialog(id) {
   dlg.returnValue = '';
   dlg.showModal();
   // Edit saves only what a check with the module's own pins accepted.
-  if (composeStored) await composeCheck();
+  if (composeStored || preset) await composeCheck();
 }
 /** Deletes a custom module that is not installed, after a question naming it. */
 async function customModuleDelete(x) {
@@ -4270,7 +4364,7 @@ function modCard(x) {
   if (x.storageLabel) chips.push(`<span class="chip" title="${esc(x.storageDir || 'Inside the app')}">${icon('disk')}<span class="ellipsis">${esc(x.storageLabel)}: ${esc(x.storageDir || 'inside the app')}</span></span>`);
   const needsLogin = x.installed && x.enabled && x.state === 'running' && !!x.loginSetup?.pending;
   const openable = x.installed && x.enabled && x.state === 'running' && x.port && x.id !== 'ssh' && x.id !== 'ai' && x.openable !== false && !needsLogin;
-  return `<div class="card mod">
+  return `<div class="card mod" data-mod-id="${esc(x.id)}">
     <div class="mod-head">
       ${moduleAvatar(x.id)}
       <div class="grow"><div class="title ellipsis"${localized?.name ? ` lang="${locale}"` : ''}>${esc(localized?.name || x.name)}</div>${state}${x.custom ? ` <span class="badge plain" lang="${locale}">${esc(customModuleCopy[locale].badge)}</span>` : ''}</div>
@@ -4327,13 +4421,215 @@ function drawModuleList() {
   }
   $('#modNoMatches').classList.toggle('hidden', !query || count > 0);
   setHTML($('#modAppsActs'), renderModAppsActsMarkup(modules));
+  scrollToStoreModule();
+}
+/** An Installed tile was clicked: once the list is drawn, bring the module that came from it into view. */
+function scrollToStoreModule() {
+  const key = appStore.scrollTo;
+  if (!key) return;
+  appStore.scrollTo = null;
+  const x = modules.apps.find(m => m.storeApp === key) || modules.apps.find(m => m.name === appStore.scrollName);
+  if (x) $(`[data-mod-id="${String(x.id).replace(/["\\]/g, '\\$&')}"]`)?.scrollIntoView({block: 'center'});
 }
 async function renderModules() {
   const targetNode = node, check = modCheckedNode !== targetNode;
   modules = await api('modules' + (check ? '?check=1' : ''));
   modCheckedNode = targetNode;
   renderJob(modules.job, $('#jobBox'));
-  drawModuleList();
+  setHTML($('#modTabs'), modTabsHtml());
+  const onStore = modSub === 'store';
+  $('#modListView').classList.toggle('hidden', onStore);
+  $('#modStoreView').classList.toggle('hidden', !onStore);
+  if (onStore) await renderStore(); else drawModuleList();
+}
+// The App store tab of the Modules page (#modules/store). The phone lists it from disk, so GET store
+// is asked once per visit and again when a job finishes (an Add or Refresh), never by the 5 s poll.
+// Titles, taglines, categories and store names are the stores' own text: always through esc(), never translated.
+let modSub = '';
+const appStore = {node: undefined, data: null, fresh: true, running: false, q: '', category: '', source: '', scrollTo: null, scrollName: ''};
+/** The sub-page of the Modules route (route() passes rest[0]); a new visit to the store loads it again. */
+function modRoute(sub) {
+  const next = sub === 'store' ? 'store' : '';
+  if (next === 'store' && modSub !== 'store') Object.assign(appStore, {fresh: true, q: '', category: '', source: ''});
+  modSub = next;
+}
+const modLocaleAttrs = locale => ` lang="${locale}" dir="${locale === 'ar' ? 'rtl' : 'ltr'}"`;
+function modTabsHtml() {
+  const locale = moduleConnectionLocale(), copy = customModuleCopy[locale];
+  return `<div class="tabs" role="tablist" aria-label="${esc(copy.tabsLabel)}"${modLocaleAttrs(locale)}>${
+    [['', copy.tabModules, hashOf('modules')], ['store', copy.tabStore, hashOf('modules', 'store')]].map(([t, label, href]) =>
+      `<a role="tab" href="${href}" aria-selected="${t === modSub}">${esc(label)}</a>`).join('')}</div>`;
+}
+async function renderStore() {
+  const running = !!modules.job?.running;
+  if (appStore.running && !running) appStore.fresh = true;
+  appStore.running = running;
+  if (appStore.node !== node) Object.assign(appStore, {node, data: null, fresh: true, q: '', category: '', source: ''});
+  if (appStore.fresh || !appStore.data) {
+    appStore.fresh = false;
+    const target = node;
+    try {
+      const data = await api('store');
+      if (target !== node) return;
+      appStore.data = data;
+    } catch (e) { appStore.fresh = true; throw e; }
+  }
+  drawStore();
+}
+function drawStore() {
+  const locale = moduleConnectionLocale(), view = $('#modStoreView');
+  view.lang = locale; view.dir = locale === 'ar' ? 'rtl' : 'ltr';
+  setHTML($('#storeBar'), storeBarHtml());
+  setHTML($('#storeGrid'), storeGridHtml());
+}
+/** A filter changed: only the tiles are drawn again, so the search box keeps its focus. */
+function storeFilter(kind, value) {
+  appStore[kind] = value;
+  if (!appStore.data) return;
+  $('#storeBar')._html = storeBarHtml(); // what the poll compares with: the controls already show it
+  setHTML($('#storeGrid'), storeGridHtml());
+}
+function storeBarHtml() {
+  const locale = moduleConnectionLocale(), copy = customModuleCopy[locale], d = appStore.data;
+  const categories = [...new Set(d.apps.map(a => a.category).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const opt = (value, text, on) => `<option value="${esc(value)}"${on && value !== '' ? ' selected' : ''}>${esc(text)}</option>`;
+  return `<div class="store-bar">
+    <input type="search" data-input="storeSearch" value="${esc(appStore.q)}" placeholder="${esc(copy.storeSearch)}" aria-label="${esc(copy.storeSearch)}" autocomplete="off" spellcheck="false">
+    <select data-change="storeCategory" aria-label="${esc(copy.storeCategories)}">${opt('', copy.storeCategories, true)}${categories.map(c => opt(c, c, c === appStore.category)).join('')}</select>
+    <select data-change="storeSource" aria-label="${esc(copy.storeSourcesLabel)}">${opt('', copy.storeSourcesLabel, true)}${d.sources.map(s => opt(s.id, s.name, s.id === appStore.source)).join('')}</select>
+    <button type="button" class="btn" data-act="storeSources">${icon('settings')}${esc(copy.storeSourcesBtn)}</button></div>
+    ${d.sources.some(s => !s.builtin) ? '' : `<p class="hint" role="status">${esc(copy.storeAddHint)}</p>`}`;
+}
+function storeGridHtml() {
+  const copy = customModuleCopy[moduleConnectionLocale()], d = appStore.data, q = appStore.q.trim().toLowerCase();
+  const shown = d.apps.filter(a => (!appStore.category || a.category === appStore.category) && (!appStore.source || a.source === appStore.source)
+    && (!q || [a.title, a.tagline, a.category].some(v => String(v ?? '').toLowerCase().includes(q))));
+  if (!shown.length) return `<p class="hint" role="status">${esc(d.apps.length ? copy.storeNoResults : copy.storeNoApps)}</p>`;
+  return `<div class="grid">${shown.map(a => storeTileHtml(a, d.sources, copy)).join('')}</div>`;
+}
+function storeTileHtml(a, sources, copy) {
+  const enc = encodeURIComponent, letter = [...String(a.title ?? '').trim()][0]?.toUpperCase() || '?';
+  const chip = (ic, text) => `<span class="chip">${ic}${esc(text)}</span>`;
+  const label = a.installed ? chip(icon('check'), copy.storeInstalled)
+    : a.label === 'tested' ? chip(icon('shield'), copy.storeTested)
+    : a.label === 'homedroid' ? chip('', copy.storeHomedroid)
+    : chip('', sources.find(s => s.id === a.source)?.name ?? '');
+  // The icon is the phone's copy (it checked the bytes); the letter shows when there is none.
+  return `<button type="button" class="card store-tile" data-act="storeApp" data-store-app="${esc(`${a.source}/${a.id}`)}" data-source="${esc(a.source)}" data-id="${esc(a.id)}">
+    <span class="avatar" aria-hidden="true"><img src="${esc(apiBase())}store/icon/${enc(a.source)}/${enc(a.id)}" alt="" width="40" height="40" loading="lazy" decoding="async" data-store-icon data-letter="${esc(letter)}"></span>
+    <span class="st-body"><span class="st-title ellipsis" dir="auto">${esc(a.title)}</span>${a.tagline ? `<span class="st-tag ellipsis" dir="auto">${esc(a.tagline)}</span>` : ''}
+      <span class="chips">${a.category ? `<span class="chip" dir="auto">${esc(a.category)}</span>` : ''}${label}</span></span></button>`;
+}
+/** An icon the phone does not have: the avatar shows the app's first letter instead. */
+function storeIconFallback(img) { if (img.parentElement) img.parentElement.textContent = img.dataset.letter || '?'; }
+/** A tile: an installed app goes to its module card, any other opens Add on the Compose tab, filled in and checked. */
+async function storeOpenApp(source, id) {
+  const locale = moduleConnectionLocale(), copy = customModuleCopy[locale], at = node;
+  const key = `${source}/${id}`, app = appStore.data?.apps.find(a => a.source === source && a.id === id);
+  if (app?.installed) { Object.assign(appStore, {scrollTo: key, scrollName: app.title}); location.hash = hashOf('modules'); return; }
+  let r;
+  try { r = await api(`store/app/${encodeURIComponent(source)}/${encodeURIComponent(id)}`, {at}); }
+  catch (e) { toast(customErrorText(e, copy), true); return; }
+  await customModuleDialog(undefined, {storeApp: key, name: r.title, compose: r.compose, files: r.files || {}, uiPort: r.portMap});
+}
+/** The stores of the Sources dialog's suggestions: only text until the user presses Add store. */
+const STORE_SUGGESTIONS = [
+  {name: 'Casa App Store', url: 'https://github.com/IceWhaleTech/CasaOS-AppStore'},
+  {name: 'BigBearTechWorld', url: 'https://github.com/bigbeartechworld/big-bear-casaos'},
+  {name: 'TMC Store', url: 'https://github.com/mariosemes/CasaOS-TMCstore'},
+  {name: 'Zima App Store', url: 'https://github.com/IceWhaleTech/_appstore'},
+  {name: 'Coolstore', url: 'https://github.com/WisdomSky/CasaOS-Coolstore'},
+  {name: 'Casa LinuxServer', url: 'https://github.com/WisdomSky/LinuxServer-AppStore'},
+];
+/** The import summary of a store (AppStoreCore summary JSON) as one sentence in the page language. */
+function storeSummaryText(summary, copy) {
+  const n = v => Number(v) || 0, sk = summary.skipped || {};
+  return customFill(copy.storeSummary, {kept: n(summary.kept), total: n(summary.total), skipped: Object.values(sk).reduce((sum, v) => sum + n(v), 0),
+    arch: n(sk.arch), refused: n(sk.refused), privileged: n(sk.privileged), tooBig: n(sk.tooBig), download: n(sk.download)});
+}
+function storeSourceRow(s, copy) {
+  const own = s.builtin;
+  return `<div class="store-src" data-store-source="${esc(s.id)}">
+    <div class="row"><b class="grow ellipsis" dir="auto">${esc(s.name)}</b>${own ? '' : `
+      <button type="button" class="btn sm" data-store-act="refresh" data-id="${esc(s.id)}">${icon('sync')}${esc(copy.refresh)}</button>
+      <button type="button" class="btn ghost sm danger" data-store-act="remove" data-id="${esc(s.id)}">${icon('trash')}${esc(copy.removeStore)}</button>`}</div>
+    <span class="hint">${esc(own ? copy.sourceOwn : customFill(copy.sourceApps, {count: s.count ?? 0}))}</span>
+    ${own ? '' : `<span class="hint">${esc(s.checkedAt ? customFill(copy.sourceChecked, {when: new Date(s.checkedAt * 1000).toLocaleString()}) : copy.sourceNever)}</span>
+    ${s.summary ? `<span class="hint">${esc(storeSummaryText(s.summary, copy))}</span>` : ''}
+    ${s.url ? `<span class="hint mono" dir="ltr">${esc(s.url)}</span>` : ''}`}</div>`;
+}
+/**
+ * Sources…: the own store, each external store with Refresh and Remove, and the Add store field with the
+ * suggested stores. Add and Refresh start a job and close the dialog, so the job box on the page shows it.
+ */
+async function storeSourcesDialog() {
+  const locale = moduleConnectionLocale(), copy = customModuleCopy[locale], at = node;
+  let data;
+  try { data = await api('store', {at}); } catch (e) { toast(customErrorText(e, copy), true); return; }
+  const dlg = $('#modal'), form = $('#modalForm');
+  let closed = false;
+  const paint = () => {
+    const typed = form.elements?.url?.value ?? '';
+    form.innerHTML = `<div${modLocaleAttrs(locale)}>
+    <div class="dlg-head"><h3 id="modalTitle">${esc(copy.sourcesTitle)}</h3></div>
+    <div class="dlg-body">
+      <div class="hint">${esc(copy.sourcesHint)}</div>
+      <div>${data.sources.map(s => storeSourceRow(s, copy)).join('')}</div>
+      <label class="field">${esc(copy.storeUrl)}<input name="url" inputmode="url" maxlength="2048" class="mono" dir="ltr" value="${esc(typed)}" placeholder="${esc(copy.storeUrlPlaceholder)}" spellcheck="false" autocomplete="off" autocapitalize="off">
+        <span class="hint">${esc(copy.storeUrlHint)}</span></label>
+      <div class="field"><span class="hint">${esc(copy.suggestions)}. ${esc(copy.suggestionsHint)}</span>
+        <div class="chips">${STORE_SUGGESTIONS.map((s, i) => `<button type="button" class="btn sm" data-store-act="suggest" data-i="${i}">${esc(s.name)}</button>`).join('')}</div></div>
+      <div class="notice bad hidden" role="alert" data-store-error></div>
+    </div>
+    <div class="dlg-foot"><button class="btn primary" value="add">${esc(copy.addStore)}</button>
+      <button class="btn" value="cancel" formnovalidate>${esc(copy.close)}</button></div></div>`;
+  };
+  const showError = x => {
+    const error = $('[data-store-error]', form);
+    error.innerHTML = `${icon('alert')}<span>${esc(customErrorText(x, copy))}</span>`;
+    error.classList.remove('hidden'); error.scrollIntoView?.({block: 'nearest'});
+  };
+  const clearError = () => $('[data-store-error]', form)?.classList.add('hidden');
+  /** A call that starts an import job: the dialog closes and the page's job box takes over. */
+  const start = async (path, options, message) => {
+    clearError();
+    try { await api(path, {...options, at}); } catch (x) { if (!closed) showError(x); return; }
+    if (!closed) dlg.close('ok');
+    appStore.fresh = true; toast(message); refresh();
+  };
+  form.onclick = async e => {
+    const b = e.target.closest?.('[data-store-act]');
+    if (!b) return;
+    const {storeAct: act, id, i} = b.dataset, source = data.sources.find(s => s.id === id);
+    if (act === 'suggest') {
+      const url = STORE_SUGGESTIONS[Number(i)]?.url;
+      if (url) { form.elements.url.value = url; clearError(); form.elements.url.focus(); }
+    } else if (act === 'refresh' && source) {
+      await start(`store/sources/${encodeURIComponent(id)}/refresh`, {method: 'POST'}, customFill(copy.refreshStarted, {name: source.name}));
+    } else if (act === 'remove' && source) {
+      const sure = await ask({title: customFill(copy.removeTitle, {name: source.name}), text: copy.removeText, confirm: copy.removeStore, cancel: copy.cancel, locale, danger: true});
+      if (!sure || closed) return;
+      try {
+        await api(`store/sources/${encodeURIComponent(id)}`, {method: 'DELETE', at});
+        data = await api('store', {at});
+      } catch (x) { if (!closed) showError(x); return; }
+      appStore.fresh = true; toast(customFill(copy.removed, {name: source.name})); refresh();
+      if (!closed) paint();
+    }
+  };
+  form.onsubmit = async e => {
+    if (e.submitter?.value === 'cancel') return; // Close ends the dialog as usual
+    e.preventDefault();
+    const url = form.elements.url.value.trim();
+    if (!url) return showError(Object.assign(new Error('Enter the https address of an app store.'), {code: 'store_url_bad'}));
+    await start('store/sources', {method: 'POST', body: {url}}, copy.storeStarted);
+  };
+  dlg.onclose = () => { closed = true; form.onsubmit = null; form.onclick = null; form.replaceChildren(); dlg.classList.remove('wide'); };
+  paint();
+  dlg.classList.remove('wide');
+  dlg.returnValue = '';
+  dlg.showModal();
+  if (!narrowScreen.matches) form.elements.url?.focus();
 }
 const findMod = id => [...modules.core, ...modules.apps].find(x => x.id === id);
 function libraryCheck(x) {
@@ -5995,6 +6291,8 @@ const ACT = {
   mcEula: () => minecraftEula(),
   mcSettings: () => minecraftSettings(),
   addCustomMod: () => customModuleDialog(),
+  storeApp: b => storeOpenApp(b.dataset.source, b.dataset.id),
+  storeSources: () => storeSourcesDialog(),
   editCustomMod: b => customModuleDialog(b.dataset.id),
   deleteCustomMod: b => customModuleDelete(findMod(b.dataset.id)),
   newDeploy: () => newDeploy(),
@@ -7464,6 +7762,11 @@ $('#modSearch').setAttribute('aria-label', moduleSearchText.label);
 $('#modSearch').lang = $('#modNoMatches').lang = moduleSearchLocale;
 $('#modNoMatches').textContent = moduleSearchText.empty;
 INP.modSearch = drawModuleList;
+INP.storeSearch = t => storeFilter('q', t.value);
+CHG.storeCategory = t => storeFilter('category', t.value);
+CHG.storeSource = t => storeFilter('source', t.value);
+// An icon the phone does not have (404): the tile keeps the app's first letter. Image errors do not bubble, so capture them.
+document.addEventListener('error', e => { if (e.target?.tagName === 'IMG' && e.target.hasAttribute('data-store-icon')) storeIconFallback(e.target); }, true);
 document.addEventListener('change', e => { const t = e.target.closest?.('[data-change]'); if (t) CHG[t.dataset.change]?.(t, e); });
 document.addEventListener('input', e => { const t = e.target.closest?.('[data-input]'); if (t) INP[t.dataset.input]?.(t, e); });
 async function copyText(text, what = 'Copied') {
