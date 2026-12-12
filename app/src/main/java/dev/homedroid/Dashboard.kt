@@ -417,8 +417,9 @@ class Dashboard(private val ctx: Context) {
                 .put("storageDir", cfg.storageDir(a) ?: JSONObject.NULL)
                 .put("sharedWith", jsonArray(apps.sharing(a).map { it.name }))
                 .put("setupNotice", SetupNoticeCore.visible(a.setupNotice, installed, apps.dataDir(a)))
-            // A compose module's service count is the length of "services" below.
-            if (a.compose) o.put("custom", true).put("compose", true)
+            // A compose module's service count is the length of "services" below. storeApp comes from the
+            // cached catalog (no read of the custom file here): the App store's Installed tile finds the module by it.
+            if (a.compose) o.put("custom", true).put("compose", true).apply { a.storeApp?.let { put("storeApp", it) } }
             else if (a.custom) o.put("custom", true).put("image", a.images["server"])
             var mcState: MinecraftCore.State? = null
             if (installed) {

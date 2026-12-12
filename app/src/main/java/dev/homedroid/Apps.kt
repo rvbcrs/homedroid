@@ -98,6 +98,8 @@ class AppDef(
     val compose: Boolean = false,
     /** The guest's `/etc/hosts`, or null to keep the default. */
     val hosts: String? = null,
+    /** `<source>/<id>` of the store app a [compose] module was made from ([ComposeApp.storeApp]), or null. */
+    val storeApp: String? = null,
 ) {
     /** Supervisor names of this app's processes. */
     val serviceNames get() = if (services.isEmpty()) listOf(id) else services.map { "$id-${it.name}" }
@@ -279,6 +281,7 @@ class Apps(ctx: Context, private val paths: Paths) {
                     filesDir = o.optString("filesDir").ifEmpty { null },
                     compose = o.optBoolean("compose", false),
                     hosts = o.opt("hosts") as? String,
+                    storeApp = o.opt("storeApp") as? String,
                     connection = o.optJSONObject("connection")?.let { connection ->
                         ModuleConnection(connection.getString("username"), connection.getString("passwordFile"))
                     },

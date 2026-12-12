@@ -1092,6 +1092,7 @@ object ComposeCore {
             put("hosts", hostsFile(project))
             put("services", services)
             put("update", JSONObject().put("kind", "oci").put("follow", follow))
+            app.storeApp?.let { put("storeApp", it) }
         }
     }
 

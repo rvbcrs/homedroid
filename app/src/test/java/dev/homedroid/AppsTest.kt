@@ -338,6 +338,23 @@ class AppsTest {
         assertEquals(builtin.map { it.id } + "custom-kuma", Apps.merge(builtin, listOf(custom("custom-kuma")), listOf(refused), adaptations).map { it.id })
     }
 
+    /**
+     * The store app a compose module came from reaches its catalog entry, which the polled module rows are built from:
+     * the dashboard's Installed tile finds the module by it without another read of the custom file.
+     */
+    @Test fun composeModuleKeepsItsStoreApp() {
+        val builtin = Apps.parse(catalogFile().readText())
+        val (immich, _) = immichCompose()
+        val fromStore = immichCompose("custom-store").first.copy(storeApp = "0123456789ab/immich")
+        val f = File(tmp.root, "custom-apps.json")
+        ComposeAppsCore.save(f, listOf(immich, fromStore))
+        val catalog = CustomCatalog.get(f, builtin, adaptations = adaptations)
+        assertEquals("0123456789ab/immich", catalog.single { it.id == "custom-store" }.storeApp)
+        assertNull(catalog.single { it.id == "custom-immich" }.storeApp)
+        assertTrue(builtin.all { it.storeApp == null })
+        assertNull(custom("custom-kuma").let { Apps.merge(emptyList(), listOf(it)).single().storeApp })
+    }
+
     @Test fun aComposeEntryThatCannotBeTranslatedIsSkippedAndLogged() {
         val builtin = Apps.parse(catalogFile().readText())
         val kuma = custom("custom-kuma")
