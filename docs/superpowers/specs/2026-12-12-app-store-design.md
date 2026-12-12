@@ -86,10 +86,10 @@ tab, already filled in, and the existing check, report and Install apply unchang
 
 A store is either:
 
-- **an archive**: a `.tar.gz` (a GitHub repository URL is turned into its
+- **an archive**: a `.tar.gz` or a `.zip` (a GitHub repository URL is turned into its
   `codeload.github.com/<owner>/<repo>/tar.gz/refs/heads/<branch>` archive, or `HEAD` when no
-  branch is given), containing `Apps/<id>/docker-compose.yml` (or `.yaml`, `apps/` accepted)
-  for each app; or
+  branch is given), containing `Apps/<id>/docker-compose.yml` (or `.yaml`, `apps/` accepted,
+  at any depth) for each app; or
 - **an index**: a `index.json` with `apps: [{id, title, tagline, category, architectures, icon,
   compose_url}]`, where `compose_url` and `icon` resolve against the index URL (or `base_url`).
   Each `compose_url` is downloaded once during import.
@@ -262,3 +262,10 @@ All are the designer's calls; the owner can overrule any of them.
    can be installed twice under different names, as any compose file can.
 7. **Clicking a tile runs Check**, which contacts registries. That is user-initiated and
    allowed; the "no request outside the phone" rule covers opening and browsing the store page.
+8. **`.zip` stores and any-depth recipe paths** (ruling R16). The official CasaOS store is published as
+   `https://casaos.app/store/main.zip` (its GitHub repository is about 239 MiB, over the limits),
+   so a store may be a `.zip` as well as a `.tar.gz`, and `Apps/<id>/docker-compose.yml|yaml` is
+   found at any depth of the archive.
+9. **`port_map` is the published host port** (ruling R17; replaces the pre-selection rule in 5).
+   Homedroid pre-selects the Open port as the container port behind that published port, not
+   the `port_map` number itself.

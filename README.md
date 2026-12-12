@@ -287,7 +287,7 @@ interface with a PIN or biometrics.
 **Languages.** The phone app starts in English. Its Overview, Settings, shared chrome and app-lock
 screens are also available in Brazilian Portuguese, Arabic and Traditional Chinese (Taiwan).
 Arabic uses a right-to-left layout. Choose **Settings → Language** to switch languages or follow
-the phone. English is the source catalogue and fallback. Direct Share, module search, selected module dialogs and the
+the phone. English is the source catalogue and fallback. Direct Share, module search, the App store page and its Sources dialog, selected module dialogs and the
 Battery guard page, the Settings Diagnostics card and the "Keep logs in memory only" setting follow the browser language in English, Brazilian Portuguese and Arabic. Most of
 the dashboard, app library, widget content and in-app help remain in English. The website has
 English and Brazilian Portuguese routes; the [Traditional Chinese README](README.zh-TW.md) covers
@@ -593,6 +593,21 @@ ports, so a project's database can use 5432 while another module uses 5432 too. 
 the phone cannot use gets a replacement port; unpublished ports stay on the phone's loopback.
 The report names every line Homedroid ignores or refuses, such as `build:` or the Docker socket.
 See the [compose guide](docs/guides/compose-modules.md).
+
+## App store
+
+The **App store** tab of **Modules** lists ready-made apps, each a compose recipe that Homedroid
+turns into one module. Homedroid's own store has four apps, each installed through the store on
+an arm64 Android 13 emulator with its first-run setup done and its data kept across a restart:
+Uptime Kuma, Vaultwarden, Gitea with PostgreSQL, and Forgejo. These show **Tested**. Physical
+phones are not tested yet. A recipe of the own store that was not tested on your phone's
+processor shows **Homedroid**. You can also add CasaOS app stores (a GitHub repository, a
+`.tar.gz` or `.zip` archive, or an `index.json`) from **Sources…**. Apps from those stores show
+the store's name and only passed Homedroid's import filter; Homedroid does not claim that they work.
+On the emulator, the official Casa App Store kept 136 of 183 apps in about 4 seconds. The
+import skips apps not built for the phone's processor, recipes the compose check refuses and
+privileged apps. Nothing is downloaded until you press **Add store** or **Refresh**, and
+downloads send only a generic `User-Agent: Homedroid`. See the [app store guide](docs/guides/app-store.md).
 
 ## Local AI, MCP and databases
 

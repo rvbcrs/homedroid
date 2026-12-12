@@ -13,6 +13,8 @@ cannot honour, the report names the line and the reason.
 
 For a single image, see [Add a container image as a module](custom-images.md).
 
+To install a ready-made recipe without pasting anything, see [The app store](app-store.md).
+
 ## Add a compose project
 
 1. Open **Modules** in the web dashboard and select **Add image**.
