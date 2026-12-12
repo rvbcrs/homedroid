@@ -161,6 +161,7 @@ class AppStoreTest {
         assertEquals("big-bear-casaos", AppStore.storeName("https://codeload.github.com/bigbeartechworld/big-bear-casaos/tar.gz/HEAD"))
         assertEquals("apps.example.com", AppStore.storeName("https://apps.example.com/store/index.json"))
         assertEquals("example.com", AppStore.storeName("https://example.com/releases/store.tar.gz"))
+        assertEquals("casaos.app", AppStore.storeName("https://casaos.app/store/main.zip"))
     }
 
     @Test fun summaryText() {

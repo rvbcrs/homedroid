@@ -304,11 +304,15 @@ class AppStore(private val ctx: Context, private val paths: Paths, private val a
         }
     }
 
-    /** Downloads the archive to a temporary file first, so a dropped connection is a network error, not a bad archive. */
+    /**
+     * Downloads the archive to a temporary file first, so a dropped connection is a network error, not a bad archive.
+     * A `.zip` (CasaOS's own store, a codeload zip) is read as a zip, every other archive as a tar.gz.
+     */
     private fun readArchive(url: String, deadline: Long): StoreSourceCore.Archive {
+        val zip = StoreSourceCore.isZip(url)
         val tmp = try {
             paths.tmp.mkdirs()
-            File.createTempFile("app-store-", ".tar.gz", paths.tmp)
+            File.createTempFile("app-store-", if (zip) ".zip" else ".tar.gz", paths.tmp)
         } catch (e: IOException) {
             throw ImportError("store_failed", "Could not save the download: ${e.message}")
         }
@@ -330,7 +334,8 @@ class AppStore(private val ctx: Context, private val paths: Paths, private val a
             } finally {
                 c.disconnect()
             }
-            return StoreSourceCore.recipesFromTarGz(tmp.inputStream().buffered())
+            val body = tmp.inputStream().buffered()
+            return if (zip) StoreSourceCore.recipesFromZip(body) else StoreSourceCore.recipesFromTarGz(body)
         } finally {
             tmp.delete()
         }

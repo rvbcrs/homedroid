@@ -3543,7 +3543,7 @@ const customModuleCopy = {
     sourcesTitle: 'App store sources', sourcesHint: 'Apps come from these stores. Nothing is downloaded until you add or refresh a store.',
     sourceOwn: 'Built in. Always on.', sourceApps: 'Apps: {count}', sourceChecked: 'Last refreshed: {when}', sourceNever: 'Not refreshed yet',
     refresh: 'Refresh', removeStore: 'Remove', removeTitle: 'Remove {name}?', removeText: 'Its apps leave the app store. Modules you already installed from it keep running.', removed: '{name} removed',
-    addStore: 'Add store', storeUrl: 'Store address', storeUrlHint: 'The https address of a CasaOS app store: a GitHub repository, a .tar.gz archive or an index.json.', storeUrlPlaceholder: 'https://…',
+    addStore: 'Add store', storeUrl: 'Store address', storeUrlHint: 'The https address of a CasaOS app store: a GitHub repository, a .tar.gz or .zip archive, or an index.json.', storeUrlPlaceholder: 'https://…',
     suggestions: 'Suggested stores', suggestionsHint: 'Tap one to fill in the address. Nothing is downloaded until you press Add store.', close: 'Close',
     storeStarted: 'Importing the store', refreshStarted: 'Refreshing {name}',
     storeSummary: 'Apps imported: {kept} of {total}. Skipped: {skipped} ({arch} not for this processor, {refused} refused by the compose check, {privileged} privileged, {tooBig} too big, {download} could not be downloaded).',
@@ -3704,7 +3704,7 @@ const customModuleCopy = {
     sourcesTitle: 'Fontes da loja de apps', sourcesHint: 'Os apps vêm destas lojas. Nada é baixado até você adicionar ou atualizar uma loja.',
     sourceOwn: 'Incluída. Sempre ativa.', sourceApps: 'Apps: {count}', sourceChecked: 'Última atualização: {when}', sourceNever: 'Ainda não atualizada',
     refresh: 'Atualizar', removeStore: 'Remover', removeTitle: 'Remover {name}?', removeText: 'Os apps dela saem da loja de apps. Os módulos que você já instalou a partir dela continuam funcionando.', removed: '{name} removida',
-    addStore: 'Adicionar loja', storeUrl: 'Endereço da loja', storeUrlHint: 'O endereço https de uma loja de apps CasaOS: um repositório do GitHub, um arquivo .tar.gz ou um index.json.', storeUrlPlaceholder: 'https://…',
+    addStore: 'Adicionar loja', storeUrl: 'Endereço da loja', storeUrlHint: 'O endereço https de uma loja de apps CasaOS: um repositório do GitHub, um arquivo .tar.gz ou .zip, ou um index.json.', storeUrlPlaceholder: 'https://…',
     suggestions: 'Lojas sugeridas', suggestionsHint: 'Toque em uma para preencher o endereço. Nada é baixado até você tocar em Adicionar loja.', close: 'Fechar',
     storeStarted: 'Importando a loja', refreshStarted: 'Atualizando {name}',
     storeSummary: 'Apps importados: {kept} de {total}. Ignorados: {skipped} ({arch} não são para este processador, {refused} recusados pela verificação do compose, {privileged} privilegiados, {tooBig} grandes demais, {download} não puderam ser baixados).',
@@ -3865,7 +3865,7 @@ const customModuleCopy = {
     sourcesTitle: 'مصادر متجر التطبيقات', sourcesHint: 'تأتي التطبيقات من هذه المتاجر. لا يُنزَّل شيء حتى تضيف متجرًا أو تحدّثه.',
     sourceOwn: 'مضمَّن. يعمل دائمًا.', sourceApps: 'التطبيقات: {count}', sourceChecked: 'آخر تحديث: {when}', sourceNever: 'لم يُحدَّث بعد',
     refresh: 'تحديث', removeStore: 'إزالة', removeTitle: 'إزالة {name}؟', removeText: 'تغادر تطبيقاته متجر التطبيقات. تبقى الوحدات التي ثبّتّها منه قيد التشغيل.', removed: 'تمت إزالة {name}',
-    addStore: 'إضافة متجر', storeUrl: 'عنوان المتجر', storeUrlHint: 'عنوان https لمتجر تطبيقات CasaOS: مستودع GitHub أو أرشيف .tar.gz أو ملف index.json.', storeUrlPlaceholder: 'https://…',
+    addStore: 'إضافة متجر', storeUrl: 'عنوان المتجر', storeUrlHint: 'عنوان https لمتجر تطبيقات CasaOS: مستودع GitHub أو أرشيف .tar.gz أو .zip أو ملف index.json.', storeUrlPlaceholder: 'https://…',
     suggestions: 'متاجر مقترحة', suggestionsHint: 'اضغط على أحدها لملء العنوان. لا يُنزَّل شيء حتى تضغط على إضافة متجر.', close: 'إغلاق',
     storeStarted: 'جارٍ استيراد المتجر', refreshStarted: 'جارٍ تحديث {name}',
     storeSummary: 'التطبيقات المستوردة: {kept} من {total}. المتجاهَلة: {skipped} ({arch} ليست لهذا المعالج، {refused} رفضها فحص compose، {privileged} ذات صلاحيات مرتفعة، {tooBig} كبيرة جدًا، {download} تعذّر تنزيلها).',
@@ -4056,9 +4056,18 @@ function composeReportHtml(report, copy) {
   }).join('')}</div>`;
 }
 /**
+ * The Open port a store recipe's x-casaos.port_map asks for among the check's published ports, or undefined.
+ * port_map is the host port: the guest port published on it, else port_map itself when it is a guest port.
+ */
+function storeOpenPort(published, portMap) {
+  if (portMap == null) return undefined;
+  return published.find(p => p.wanted === portMap)?.guest ?? (published.some(p => p.guest === portMap) ? portMap : undefined);
+}
+/**
  * The Compose tab: compose.yaml, .env and a box per other env file the last report or the stored
  * module names, Check, and once checked the name, Open button, size, report and notices. state:
- * {compose, files, name, uiPort, report}; name and uiPort are undefined until the user had a report.
+ * {compose, files, name, uiPort, portMap, report}; name and uiPort are undefined until the user had a report;
+ * portMap is a store recipe's port_map, kept apart from the user's choice.
  */
 function composeFormHtml(state, copy) {
   const r = state.report, files = state.files || {};
@@ -4076,8 +4085,9 @@ ${esc(files[name] || '')}</textarea>
   let report = '';
   if (r) {
     const published = (r.ports || []).filter(p => p.published), guests = published.map(p => p.guest);
-    // None chosen stays none; a choice the file no longer publishes falls back to the phone's suggestion.
-    const ui = state.uiPort === null ? null : guests.includes(state.uiPort) ? state.uiPort : r.uiPort ?? null;
+    // None chosen stays none; no choice yet, or one the file no longer publishes, falls back to the store's
+    // port_map, then to the phone's suggestion.
+    const ui = state.uiPort === null ? null : guests.includes(state.uiPort) ? state.uiPort : storeOpenPort(published, state.portMap) ?? r.uiPort ?? null;
     report = `<div class="notice hidden" data-compose-stale>${icon('alert')}<span>${esc(copy.composeStale)}</span></div>
       <label class="field">${esc(copy.name)}<input name="modName" required maxlength="40" value="${esc(state.name ?? r.name ?? '')}" spellcheck="false" autocomplete="off"></label>
       <label class="field">${esc(copy.composeOpen)}<select name="uiPort"><option value="">${esc(copy.composeOpenNone)}</option>${published.map(p =>
@@ -4235,7 +4245,7 @@ async function customModuleDialog(id, preset) {
   // The Compose tab. compose is what it shows, kept across repaints and trips to the Image tab; checked
   // is the texts its report is for. Add and Save need that report, without a refusal, for the texts as
   // they are now.
-  let compose = {compose: '', files: {}, name: undefined, uiPort: undefined, report: null, checked: null};
+  let compose = {compose: '', files: {}, name: undefined, uiPort: undefined, portMap: undefined, report: null, checked: null};
   const composeNow = () => {
     const f = form.elements, now = {...compose, ...composeValues(form)};
     if (f.modName) now.name = f.modName.value;
@@ -4321,8 +4331,8 @@ async function customModuleDialog(id, preset) {
     composeStep();
   } else if (preset) {
     // A store tile: its recipe and generated .env on the Compose tab, checked as soon as the dialog shows.
-    // Only a port_map pre-selects the Open port; without one the phone's suggestion from the check stands.
-    compose = {...compose, compose: preset.compose, files: preset.files, name: preset.name, uiPort: preset.uiPort ?? undefined};
+    // Only a port_map (the host port) pre-selects the Open port; without one the phone's suggestion from the check stands.
+    compose = {...compose, compose: preset.compose, files: preset.files, name: preset.name, portMap: preset.portMap ?? undefined};
     composeStep();
   } else if (stored) {
     step2({name: stored.name, image: stored.image, port: stored.port ?? null, web: !!stored.web, volumes: stored.volumes || [],
@@ -4531,11 +4541,11 @@ async function storeOpenApp(source, id) {
   let r;
   try { r = await api(`store/app/${encodeURIComponent(source)}/${encodeURIComponent(id)}`, {at}); }
   catch (e) { toast(customErrorText(e, copy), true); return; }
-  await customModuleDialog(undefined, {storeApp: key, name: r.title, compose: r.compose, files: r.files || {}, uiPort: r.portMap ?? undefined});
+  await customModuleDialog(undefined, {storeApp: key, name: r.title, compose: r.compose, files: r.files || {}, portMap: r.portMap ?? undefined});
 }
 /** The stores of the Sources dialog's suggestions: only text until the user presses Add store. */
 const STORE_SUGGESTIONS = [
-  {name: 'Casa App Store', url: 'https://github.com/IceWhaleTech/CasaOS-AppStore'},
+  {name: 'Casa App Store', url: 'https://casaos.app/store/main.zip'},
   {name: 'TMC Store', url: 'https://github.com/mariosemes/CasaOS-TMCstore'},
   {name: 'Zima App Store', url: 'https://github.com/justserdar/ZimaOS-AppStore'},
   {name: 'Coolstore', url: 'https://github.com/WisdomSky/CasaOS-Coolstore'},

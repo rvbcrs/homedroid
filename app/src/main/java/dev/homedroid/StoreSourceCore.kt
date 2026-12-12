@@ -6,15 +6,17 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.EOFException
 import java.io.InputStream
+import java.io.PushbackInputStream
 import java.net.URI
 import java.net.URISyntaxException
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipException
+import java.util.zip.ZipInputStream
 
 // Pure logic for reading an app store source: the URL rules, the `index.json` form and the
-// recipes inside a `.tar.gz` (a GitHub repository archive). The archive is read in memory only:
-// nothing in it is ever used as a file path. No Android imports.
+// recipes inside a `.tar.gz` (a GitHub repository archive) or a `.zip` (CasaOS's own store).
+// The archive is read in memory only: nothing in it is ever used as a file path. No Android imports.
 
 object StoreSourceCore {
     const val MAX_DOWNLOAD = 32L shl 20
@@ -87,7 +89,7 @@ object StoreSourceCore {
                 throw Invalid(BAD_URL)
             }
         }
-        if (path.endsWith(".tar.gz") || host == "codeload.github.com" || path.endsWith(".json")) {
+        if (path.endsWith(".tar.gz") || path.endsWith(".zip") || host == "codeload.github.com" || path.endsWith(".json")) {
             return "https://$authority$path$query"
         }
         return "https://$authority${path.trimEnd('/')}/index.json$query"
@@ -99,7 +101,23 @@ object StoreSourceCore {
         } catch (e: URISyntaxException) {
             return false
         }
-        return u.rawPath.orEmpty().endsWith(".tar.gz") || u.host?.lowercase() == "codeload.github.com"
+        val path = u.rawPath.orEmpty()
+        return path.endsWith(".tar.gz") || path.endsWith(".zip") || u.host?.lowercase() == "codeload.github.com"
+    }
+
+    /**
+     * Whether the archive at [url] is read as a `.zip`: its path ends in `.zip`, or it is a
+     * codeload.github.com archive whose format segment (`/<owner>/<repo>/zip/<ref>`) is `zip`.
+     * Every other archive is read as a tar.gz.
+     */
+    fun isZip(url: String): Boolean {
+        val u = try {
+            URI(url.trim())
+        } catch (e: URISyntaxException) {
+            return false
+        }
+        val path = u.rawPath.orEmpty()
+        return path.endsWith(".zip") || (u.host?.lowercase() == "codeload.github.com" && path.split('/').getOrNull(3) == "zip")
     }
 
     /** A short stable id for a store: the first 12 hex characters of SHA-256 of [sourceUrl]. */
@@ -169,7 +187,7 @@ object StoreSourceCore {
     private const val EXT_MAX = 1 shl 20
 
     /**
-     * Reads the recipes of a store archive. Only regular-file entries named `<top>/Apps/<id>/docker-compose.yml|yaml`
+     * Reads the recipes of a store archive. Only regular-file entries whose path passes [recipeId]
      * are kept. Every byte read from the decompressed stream counts against [MAX_EXPANDED]. Closes [input].
      */
     fun recipesFromTarGz(input: InputStream): Archive {
@@ -189,14 +207,20 @@ object StoreSourceCore {
         return Archive(recipes, tooBig)
     }
 
-    /** `<top>/Apps/<id>/docker-compose.yml|yaml` (also `apps`), exactly four segments, a safe id; else null. */
+    /**
+     * The app id of a recipe path, else null. The path ends in `Apps/<id>/docker-compose.yml|yaml`
+     * (also `apps`); the prefix before it may be any depth, also none (`<top>/` in a GitHub archive,
+     * `build/sysroot/var/lib/casaos/appstore/default.new/` in CasaOS's `main.zip`). No segment may
+     * be empty, `.` or `..`, and the id must be safe. Which entry of a duplicate id wins is the
+     * reader's rule: the first.
+     */
     internal fun recipeId(path: String): String? {
         val seg = path.split('/')
-        if (seg.size != 4 || seg[0].isEmpty()) return null
-        if (seg[1] != "Apps" && seg[1] != "apps") return null
-        if (seg[3] != "docker-compose.yml" && seg[3] != "docker-compose.yaml") return null
-        val id = seg[2]
-        return id.takeIf { it != "." && it != ".." && RECIPE_ID.matches(it) }
+        val n = seg.size
+        if (n < 3 || seg.any { it.isEmpty() || it == "." || it == ".." }) return null
+        if (seg[n - 3] != "Apps" && seg[n - 3] != "apps") return null
+        if (seg[n - 1] != "docker-compose.yml" && seg[n - 1] != "docker-compose.yaml") return null
+        return seg[n - 2].takeIf { RECIPE_ID.matches(it) }
     }
 
     private fun cString(b: ByteArray, from: Int, to: Int): String {
@@ -362,6 +386,97 @@ object StoreSourceCore {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // ---- zip ----
+
+    /**
+     * Reads the recipes of a `.zip` store (CasaOS's own `main.zip`) the way [recipesFromTarGz] reads
+     * a tar.gz: the same path rule ([recipeId]), limits and codes, and the first entry of an id wins.
+     * Every byte inflated counts against [MAX_EXPANDED], also those of skipped entries and
+     * directories. Malformed, encrypted or unsupported entries are `store_not_casaos`; a stream
+     * failure still propagates as an IOException. Closes [input].
+     */
+    fun recipesFromZip(input: InputStream): Archive {
+        val recipes = LinkedHashMap<String, String>()
+        val tooBig = LinkedHashSet<String>()
+        try {
+            input.use { src ->
+                // ZipInputStream ends quietly at bytes that are not a local header, so a file of junk
+                // would look like an empty store: it must start with an entry or be an empty archive.
+                val head = PushbackInputStream(src, 4)
+                val sig = ByteArray(4)
+                var n = 0
+                while (n < sig.size) {
+                    val r = head.read(sig, n, sig.size - n)
+                    if (r < 0) break
+                    n += r
+                }
+                if (n < sig.size || !(zipSig(sig, 3, 4) || zipSig(sig, 5, 6))) throw Invalid(NOT_CASAOS)
+                head.unread(sig, 0, n)
+                ZipInputStream(head).use { ZipReader(it).read(recipes, tooBig) }
+            }
+        } catch (e: ZipException) {
+            throw Invalid(NOT_CASAOS)
+        } catch (e: EOFException) {
+            throw Invalid(NOT_CASAOS)
+        } catch (e: RuntimeException) {
+            // a malformed name or header must never escape as an unclassified exception; stream IOExceptions still propagate
+            throw Invalid(NOT_CASAOS)
+        }
+        if (recipes.isEmpty() && tooBig.isEmpty()) throw Invalid(EMPTY)
+        return Archive(recipes, tooBig)
+    }
+
+    /** `PK` and two signature bytes: 3,4 a local file header, 5,6 the end record of an archive. */
+    private fun zipSig(b: ByteArray, c: Int, d: Int) =
+        b[0] == 'P'.code.toByte() && b[1] == 'K'.code.toByte() && b[2] == c.toByte() && b[3] == d.toByte()
+
+    private class ZipReader(private val zip: ZipInputStream) {
+        private var expanded = 0L
+        private val buf = ByteArray(64 * 1024)
+
+        /** Reads up to [len] bytes of the current entry into [b]; fewer only at its end. Counts every byte. */
+        private fun fill(b: ByteArray, len: Int): Int {
+            var n = 0
+            while (n < len) {
+                val r = zip.read(b, n, len - n)
+                if (r < 0) break
+                n += r
+                expanded += r
+                if (expanded > MAX_EXPANDED) throw Invalid(TOO_BIG)
+            }
+            return n
+        }
+
+        /** Reads the rest of the current entry, counting it: ZipInputStream would otherwise inflate it uncounted on the next entry. */
+        private fun drain() {
+            while (fill(buf, buf.size) == buf.size) Unit
+        }
+
+        fun read(recipes: MutableMap<String, String>, tooBig: MutableSet<String>) {
+            val body = ByteArray(AppStoreCore.MAX_RECIPE + 1)
+            var recipeBytes = 0L
+            while (true) {
+                val entry = zip.nextEntry ?: return
+                val id = if (entry.isDirectory) null else recipeId(entry.name)
+                if (id == null || id in recipes || id in tooBig) {
+                    drain()
+                    continue
+                }
+                if (recipes.size + tooBig.size >= MAX_APPS) throw Invalid(TOO_BIG)
+                // The size in the header may be missing (-1, a data descriptor follows the body); what inflates decides.
+                val n = if (entry.size > AppStoreCore.MAX_RECIPE) body.size else fill(body, body.size)
+                if (n > AppStoreCore.MAX_RECIPE) {
+                    tooBig.add(id)
+                    drain()
+                } else {
+                    recipeBytes += n
+                    if (recipeBytes > MAX_ALL_RECIPES) throw Invalid(TOO_BIG)
+                    recipes[id] = String(body, 0, n, Charsets.UTF_8)
                 }
             }
         }

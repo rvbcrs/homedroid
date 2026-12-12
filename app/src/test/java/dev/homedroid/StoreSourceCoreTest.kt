@@ -9,7 +9,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.util.Random
+import java.util.zip.CRC32
 import java.util.zip.GZIPOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class StoreSourceCoreTest {
     // ---- tar fixture builder: ustar headers, pax x/g records, GNU L names, streamed through gzip ----
@@ -115,6 +121,29 @@ class StoreSourceCoreTest {
         assertTrue(StoreSourceCore.isArchive("https://codeload.github.com/o/r/tar.gz/HEAD"))
         assertFalse(StoreSourceCore.isArchive("https://x.io/index.json"))
         assertFalse(StoreSourceCore.isArchive("not a url"))
+    }
+
+    @Test fun zipStoreUrls() {
+        // CasaOS's own store: a .zip path is kept as is, never turned into <path>/index.json
+        val casa = "https://casaos.app/store/main.zip"
+        assertEquals(casa, StoreSourceCore.sourceUrl(casa))
+        assertEquals(casa, StoreSourceCore.sourceUrl("  $casa "))
+        assertEquals("https://x.io/s.zip?v=2", StoreSourceCore.sourceUrl("https://x.io/s.zip?v=2"))
+        assertEquals("https://github.com/o/r/archive/refs/heads/main.zip", StoreSourceCore.sourceUrl("https://github.com/o/r/archive/refs/heads/main.zip"))
+        assertTrue(StoreSourceCore.isArchive(casa))
+        assertTrue(StoreSourceCore.isArchive("https://x.io/s.zip?v=2"))
+        // the reader: zip for a .zip path or a codeload zip archive, tar.gz for everything else
+        assertTrue(StoreSourceCore.isZip(casa))
+        assertTrue(StoreSourceCore.isZip("https://x.io/s.zip?v=2"))
+        assertTrue(StoreSourceCore.isZip("https://codeload.github.com/o/r/zip/refs/heads/main"))
+        assertTrue(StoreSourceCore.isZip("https://CODELOAD.github.com/o/r/zip/HEAD"))
+        assertFalse(StoreSourceCore.isZip("https://codeload.github.com/o/r/tar.gz/HEAD"))
+        // a repository or owner named zip is not the archive format
+        assertFalse(StoreSourceCore.isZip("https://codeload.github.com/zip/zip/tar.gz/refs/heads/zip"))
+        assertFalse(StoreSourceCore.isZip("https://x.io/zip/s.tar.gz"))
+        assertFalse(StoreSourceCore.isZip("https://x.io/s.zip.tar.gz"))
+        assertFalse(StoreSourceCore.isZip("https://x.io/zip"))
+        assertFalse(StoreSourceCore.isZip("not a url"))
     }
 
     // ---- index.json ----
@@ -254,6 +283,29 @@ class StoreSourceCoreTest {
         assertEquals(setOf("ok"), read(b).recipes.keys)
     }
 
+    @Test fun deepPrefixTarGz() {
+        val b = tgz {
+            file("build/sysroot/var/lib/casaos/appstore/default.new/Apps/Deep/docker-compose.yml", "services: {deep: 1}\n")
+            file("Apps/Bare/docker-compose.yaml")
+            file("r/Apps/Top/docker-compose.yml")
+            file("a/b/apps/low/docker-compose.yml")
+            file("a/Apps/Deep/docker-compose.yml", "services: {later: 1}\n")
+            // . and .. and empty segments anywhere refuse the path
+            file("a/./Apps/dot/docker-compose.yml")
+            file("a/../Apps/up/docker-compose.yml")
+            file("a//Apps/empty/docker-compose.yml")
+            file("r/Apps/../Apps/back/docker-compose.yml")
+            file("./Apps/lead/docker-compose.yml")
+            file("a/Apps/trail/docker-compose.yml/")
+            file("a/Apps/x/y/docker-compose.yml")
+            file("a/Apps/docker-compose.yml")
+            file("a/APPS/case/docker-compose.yml")
+        }
+        val a = read(b)
+        assertEquals(listOf("Deep", "Bare", "Top", "low"), a.recipes.keys.toList())
+        assertEquals("services: {deep: 1}\n", a.recipes["Deep"])
+    }
+
     @Test fun firstOfDuplicateIdsWins() {
         val b = tgz {
             file("r/Apps/a/docker-compose.yml", "services: {first: 1}\n")
@@ -336,6 +388,185 @@ class StoreSourceCoreTest {
         for (rec in listOf("6 a=b\n2147483647 x=y\n", "2147483647 a=b\n", "-5 a=b\n", "99999999999 a=b\n", "3 \n", "7 =x\n\n")) {
             assertEquals(rec, "store_not_casaos", code(tgz { entry("p", 'x', rec.toByteArray()) }))
         }
+    }
+
+    // ---- zip ----
+
+    private fun zip(f: ZipOutputStream.() -> Unit): ByteArray {
+        val o = ByteArrayOutputStream()
+        ZipOutputStream(o).use { it.f() }
+        return o.toByteArray()
+    }
+
+    /** A deflated entry: its sizes are unknown until the data descriptor after the body. */
+    private fun ZipOutputStream.file(name: String, text: String = "services: {}\n") {
+        putNextEntry(ZipEntry(name))
+        write(text.toByteArray())
+        closeEntry()
+    }
+
+    /** A stored entry: its sizes are in the local header. */
+    private fun ZipOutputStream.stored(name: String, text: String = "services: {}\n") {
+        val b = text.toByteArray()
+        putNextEntry(ZipEntry(name).apply {
+            method = ZipEntry.STORED
+            size = b.size.toLong()
+            compressedSize = b.size.toLong()
+            crc = CRC32().apply { update(b) }.value
+        })
+        write(b)
+        closeEntry()
+    }
+
+    private fun ZipOutputStream.dir(name: String) {
+        putNextEntry(ZipEntry(name))
+        closeEntry()
+    }
+
+    /** An entry of [size] zero bytes, deflated. */
+    private fun ZipOutputStream.zeros(name: String, size: Long) {
+        putNextEntry(ZipEntry(name))
+        val chunk = ByteArray(1 shl 16)
+        var left = size
+        while (left > 0) {
+            val n = minOf(left, chunk.size.toLong()).toInt()
+            write(chunk, 0, n)
+            left -= n
+        }
+        closeEntry()
+    }
+
+    private fun readZip(b: ByteArray) = StoreSourceCore.recipesFromZip(ByteArrayInputStream(b))
+    private fun zipCode(b: ByteArray) = assertThrows(StoreSourceCore.Invalid::class.java) { readZip(b) }.code
+
+    private val casa = "build/sysroot/var/lib/casaos/appstore/default.new"
+
+    @Test fun casaosZipWithDeepPrefix() {
+        val b = zip {
+            for (d in listOf("build/", "build/sysroot/", "$casa/", "$casa/Apps/", "$casa/Apps/Jellyfin/")) dir(d)
+            file("$casa/Apps/Jellyfin/docker-compose.yml", "services: {jellyfin: 1}\n")
+            stored("$casa/Apps/Jellyfin/icon.png", "not a recipe")
+            stored("$casa/Apps/UptimeKuma/docker-compose.yaml", "services: {kuma: 1}\n")
+        }
+        val a = readZip(b)
+        assertEquals(mapOf("Jellyfin" to "services: {jellyfin: 1}\n", "UptimeKuma" to "services: {kuma: 1}\n"), a.recipes)
+        assertTrue(a.tooBig.isEmpty())
+    }
+
+    @Test fun zipFirstOfDuplicateIdsWins() {
+        val b = zip {
+            file("$casa/Apps/a/docker-compose.yml", "services: {first: 1}\n")
+            stored("other/apps/a/docker-compose.yaml", "services: {second: 1}\n")
+            file("x/Apps/a/docker-compose.yml", "services: {third: 1}\n")
+            stored("x/Apps/big/docker-compose.yml", "#".repeat(AppStoreCore.MAX_RECIPE + 1))
+            file("y/Apps/big/docker-compose.yml", "services: {small: 1}\n")
+        }
+        val a = readZip(b)
+        assertEquals(mapOf("a" to "services: {first: 1}\n"), a.recipes)
+        assertEquals(setOf("big"), a.tooBig)
+    }
+
+    @Test fun zipRecipeOverTheCap() {
+        val big = "#".repeat(AppStoreCore.MAX_RECIPE + 1)
+        val ok = "#".repeat(AppStoreCore.MAX_RECIPE)
+        val a = readZip(zip {
+            file("r/Apps/big/docker-compose.yml", big)    // size unknown until it inflates
+            stored("r/Apps/big2/docker-compose.yml", big) // size in the header
+            file("r/Apps/good/docker-compose.yml")
+            file("r/Apps/edge/docker-compose.yml", ok)
+            stored("r/Apps/edge2/docker-compose.yml", ok)
+        })
+        assertEquals(setOf("good", "edge", "edge2"), a.recipes.keys)
+        assertEquals(ok, a.recipes["edge"])
+        assertEquals(setOf("big", "big2"), a.tooBig)
+        // only an oversized recipe: still a result, not empty
+        assertEquals(setOf("big"), readZip(zip { file("r/Apps/big/docker-compose.yml", big) }).tooBig)
+    }
+
+    @Test fun zipExpandedBomb() {
+        val max = StoreSourceCore.MAX_EXPANDED
+        // a few hundred KiB of zip that inflates past the limit, as a plain file, a recipe or a directory
+        val bomb = zip { zeros("r/blob", max + 1); file("r/Apps/a/docker-compose.yml") }
+        assertTrue(bomb.size < 1 shl 20)
+        assertEquals("store_too_big", zipCode(bomb))
+        assertEquals("store_too_big", zipCode(zip { zeros("r/Apps/big/docker-compose.yml", max + 1) }))
+        assertEquals("store_too_big", zipCode(zip { zeros("r/dir/", max + 1); file("r/Apps/a/docker-compose.yml") }))
+        // every inflated byte counts, over all entries
+        val spread = zip { zeros("r/one", max / 2); zeros("r/two", max / 2); file("r/Apps/a/docker-compose.yml") }
+        assertEquals("store_too_big", zipCode(spread))
+        // exactly at the limit is still read
+        val body = "services: {}\n"
+        val fits = zip { zeros("r/blob", max - body.length); file("r/Apps/a/docker-compose.yml", body) }
+        assertEquals(setOf("a"), readZip(fits).recipes.keys)
+    }
+
+    @Test fun zipStoreLimits() {
+        val many = zip { for (i in 0..StoreSourceCore.MAX_APPS) file("r/Apps/a$i/docker-compose.yml") }
+        assertEquals("store_too_big", zipCode(many))
+        val most = zip { for (i in 0 until StoreSourceCore.MAX_APPS) file("r/Apps/a$i/docker-compose.yml") }
+        assertEquals(StoreSourceCore.MAX_APPS, readZip(most).recipes.size)
+        val recipe = "#".repeat(AppStoreCore.MAX_RECIPE)
+        val count = (StoreSourceCore.MAX_ALL_RECIPES / AppStoreCore.MAX_RECIPE).toInt()
+        assertEquals(count, readZip(zip { for (i in 0 until count) file("r/Apps/a$i/docker-compose.yml", recipe) }).recipes.size)
+        assertEquals("store_too_big", zipCode(zip { for (i in 0..count) file("r/Apps/a$i/docker-compose.yml", recipe) }))
+    }
+
+    @Test fun zipNotACasaosStore() {
+        assertEquals("store_not_casaos", zipCode("this is not a zip at all".toByteArray()))
+        assertEquals("store_not_casaos", zipCode(ByteArray(0)))
+        assertEquals("store_not_casaos", zipCode("PK".toByteArray()))
+        assertEquals("store_not_casaos", zipCode(ByteArray(4096) { (it * 31).toByte() }))
+        // a tar.gz is not a zip
+        assertEquals("store_not_casaos", zipCode(tgz { file("r/Apps/a/docker-compose.yml") }))
+        // a zip cut off inside an entry
+        val rnd = Random(7)
+        val text = String(CharArray(6000) { 'a' + rnd.nextInt(26) })
+        val whole = zip { file("r/Apps/a/docker-compose.yml", text); file("r/Apps/b/docker-compose.yml") }
+        assertEquals("store_not_casaos", zipCode(whole.copyOf(whole.size / 2)))
+        // a local header that ends before its name
+        assertEquals("store_not_casaos", zipCode(whole.copyOf(40)))
+        // a damaged deflate stream
+        val damaged = whole.copyOf().also { for (i in 80 until 200) it[i] = 0x7f }
+        assertEquals("store_not_casaos", zipCode(damaged))
+        // an encrypted entry (general purpose flag bit 0 of the local header)
+        val secret = zip { file("r/Apps/a/docker-compose.yml") }.also { it[6] = (it[6].toInt() or 1).toByte() }
+        assertEquals("store_not_casaos", zipCode(secret))
+        // an unsupported compression method (12: bzip2)
+        val bzip = zip { file("r/Apps/a/docker-compose.yml") }.also { it[8] = 12; it[9] = 0 }
+        assertEquals("store_not_casaos", zipCode(bzip))
+        // a stored body whose CRC does not match
+        val crc = zip { stored("r/Apps/a/docker-compose.yml") }.also { it[14] = (it[14] + 1).toByte() }
+        assertEquals("store_not_casaos", zipCode(crc))
+    }
+
+    @Test fun emptyZip() {
+        assertEquals("store_empty", zipCode(zip { }))
+        assertEquals("store_empty", zipCode(zip { dir("r/"); dir("r/Apps/"); dir("r/Apps/a/") }))
+        assertEquals("store_empty", zipCode(zip { file("r/README.md"); file("r/Apps/a/icon.png") }))
+    }
+
+    @Test fun zipHostileNamesIgnored() {
+        // nothing in the archive is a file path; on the JVM these entries are skipped (Android 14+ refuses the whole zip)
+        val b = zip {
+            file("../Apps/up/docker-compose.yml")
+            file("/abs/Apps/abs/docker-compose.yml")
+            file("r/Apps/../Apps/back/docker-compose.yml")
+            file("r/Apps/a b/docker-compose.yml")
+            file("r\\Apps\\win\\docker-compose.yml")
+            dir("r/Apps/dir/docker-compose.yml/")
+            file("r/Apps/ok/docker-compose.yml")
+        }
+        assertEquals(setOf("ok"), readZip(b).recipes.keys)
+    }
+
+    @Test fun zipStreamFailurePropagates() {
+        val whole = zip { file("r/Apps/a/docker-compose.yml", "x".repeat(5000)); file("r/Apps/b/docker-compose.yml") }
+        val failing = object : InputStream() {
+            var pos = 0
+            override fun read(): Int = if (pos >= 60) throw IOException("connection reset") else whole[pos++].toInt() and 0xff
+        }
+        val e = assertThrows(IOException::class.java) { StoreSourceCore.recipesFromZip(failing) }
+        assertEquals("connection reset", e.message)
     }
 
     // ---- Summary ----

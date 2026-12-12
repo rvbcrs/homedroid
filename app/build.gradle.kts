@@ -91,3 +91,11 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
+
+// Unit tests read catalog files and store recipes from src/main/assets (AppsTest, OwnStoreTest, ...).
+// Declared as an input so an asset-only edit reruns them instead of leaving the task UP-TO-DATE.
+tasks.withType<Test>().configureEach {
+    inputs.dir("src/main/assets")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+        .withPropertyName("mainAssets")
+}

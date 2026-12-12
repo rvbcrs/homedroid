@@ -320,8 +320,8 @@ test('clicking a tile opens the Compose tab filled in and checks it', async () =
   const noMap = load({api: path => { if (path === 'modules/custom/compose/check') return {...CHECK, ports: [{...CHECK.ports[0], guest: 8080, real: 21001}], uiPort: 8080}; }});
   await noMap.storeOpenApp('homedroid', 'vaultwarden');
   assert.equal(noMap.form.elements.uiPort.value, '8080');
-  // A portMap the check does not publish falls back to the same suggestion.
-  const stray = load({api: path => { if (path === 'modules/custom/compose/check') return {...CHECK, ports: [{...CHECK.ports[0], guest: 8080, real: 21001}], uiPort: 8080}; }});
+  // A portMap the check neither publishes on the host nor has as a guest port falls back to the same suggestion.
+  const stray = load({api: path => { if (path === 'modules/custom/compose/check') return {...CHECK, ports: [{...CHECK.ports[0], guest: 8080, real: 21001, wanted: 8080}], uiPort: 8080}; }});
   await stray.storeOpenApp('homedroid', 'uptime-kuma');
   assert.equal(stray.form.elements.uiPort.value, '8080');
 
@@ -437,6 +437,57 @@ test('sources dialog adds, refreshes and removes a store', async () => {
   assert.equal(closing.calls.filter(c => c.options.method).length, 0);
 });
 
+test('a store port_map is the published host port', async () => {
+  // In CasaOS, x-casaos.port_map is the host port: Coolstore's Forgejo publishes 222:22 and 3002:3000 with port_map 3002.
+  const port = (guest, wanted) => ({guest, real: 21000 + guest, wanted, published: true, loopback: false, service: 'forgejo'});
+  const open = async (portMap, ports, uiPort) => {
+    const t = load({api: pth => {
+      if (pth === 'store/app/coolstore/forgejo') {
+        return {title: 'Forgejo', compose: 'services: {}\n', ...(portMap === undefined ? {} : {portMap}), files: {'.env': 'AppID=forgejo\n'}, storeApp: 'coolstore/forgejo'};
+      }
+      if (pth === 'modules/custom/compose/check') return {...CHECK, ports, uiPort};
+    }});
+    await t.storeOpenApp('coolstore', 'forgejo');
+    return t;
+  };
+  // 1. the guest port of the port published on port_map: Forgejo's web UI, not SSH, which the check suggests first
+  const t = await open(3002, [port(22, 222), port(3000, 3002)], 22);
+  assert.equal(t.form.elements.uiPort.value, '3000');
+  // the host port beats a guest port of the same number
+  assert.equal((await open(3002, [port(3002, 4000), port(3000, 3002)], 3002)).form.elements.uiPort.value, '3000');
+  // port_map equal to a guest port with the same host port, as for Uptime Kuma's 3001:3001
+  assert.equal((await open(3001, [port(80, 8080), port(3001, 3001)], 80)).form.elements.uiPort.value, '3001');
+  // 2. else port_map itself, when it is a guest port
+  assert.equal((await open(3001, [port(80, 8080), port(3001, 3005)], 80)).form.elements.uiPort.value, '3001');
+  assert.equal((await open(3000, [port(80, 8080), port(3000, null)], 80)).form.elements.uiPort.value, '3000');
+  // 3. else the check's suggestion; also without a port_map
+  assert.equal((await open(9999, [port(80, 8080), port(3000, 3002)], 3000)).form.elements.uiPort.value, '3000');
+  assert.equal((await open(undefined, [port(22, 222), port(3000, 3002)], 22)).form.elements.uiPort.value, '22');
+
+  // Adding sends the guest port.
+  await t.form.onsubmit({preventDefault() {}, submitter: {value: 'ok'}});
+  assert.equal(t.calls.find(c => c.path === 'modules/custom').options.body.uiPort, 3000);
+
+  // The user's own choice wins on a later check, also None.
+  const u = await open(3002, [port(22, 222), port(3000, 3002)], 22);
+  u.form.elements.uiPort.value = '22';
+  await u.form.bySel['[data-compose-check]'].onclick();
+  assert.equal(u.calls.filter(c => c.path === 'modules/custom/compose/check').length, 2);
+  assert.equal(u.form.elements.uiPort.value, '22');
+  u.form.elements.uiPort.value = '';
+  await u.form.bySel['[data-compose-check]'].onclick();
+  assert.equal(u.form.elements.uiPort.value, '');
+  // A choice the file no longer publishes falls back to the store's port, not to SSH.
+  const ports = [port(22, 222), port(3000, 3002), port(8443, 8443)];
+  const gone = await open(3002, ports, 22);
+  gone.form.elements.uiPort.value = '8443';
+  await gone.form.bySel['[data-compose-check]'].onclick();
+  assert.equal(gone.form.elements.uiPort.value, '8443');
+  ports.pop();
+  await gone.form.bySel['[data-compose-check]'].onclick();
+  assert.equal(gone.form.elements.uiPort.value, '3000');
+});
+
 test('suggestions only fill the field', async () => {
   const t = load();
   await t.storeSourcesDialog();
@@ -444,6 +495,8 @@ test('suggestions only fill the field', async () => {
   assert.deepEqual([...t.STORE_SUGGESTIONS.map(s => s.name)], names);
   assert.ok(t.STORE_SUGGESTIONS.every(s => /^https:\/\//.test(s.url)));
   assert.equal(t.STORE_SUGGESTIONS.find(s => s.name === 'Zima App Store').url, 'https://github.com/justserdar/ZimaOS-AppStore');
+  // CasaOS's own store is its small .zip: the GitHub repository's archive is far over the download limit.
+  assert.deepEqual({...t.STORE_SUGGESTIONS[0]}, {name: 'Casa App Store', url: 'https://casaos.app/store/main.zip'});
   assert.ok(!t.STORE_SUGGESTIONS.some(s => /big-?bear/i.test(s.name + s.url)));
   const buttons = t.form.buttons.filter(b => b.attrs['data-store-act'] === 'suggest');
   assert.deepEqual(buttons.map(b => b.textContent), names);
