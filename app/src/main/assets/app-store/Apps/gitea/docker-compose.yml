@@ -1,0 +1,51 @@
+name: gitea
+services:
+  server:
+    image: docker.gitea.com/gitea:28
+    environment:
+      USER_UID: $PUID
+      USER_GID: $PGID
+      TZ: $TZ
+      GITEA__server__HTTP_PORT: "3002"
+      GITEA__server__SSH_PORT: "2222"
+      GITEA__database__DB_TYPE: postgres
+      GITEA__database__HOST: db:5432
+      GITEA__database__NAME: gitea
+      GITEA__database__USER: gitea
+      GITEA__database__PASSWD: "{{secret}}"
+    ports:
+      - "3002:3002"
+      - "2222:22"
+    volumes:
+      - /DATA/AppData/$AppID/data:/data
+    depends_on:
+      - db
+
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: gitea
+      POSTGRES_PASSWORD: "{{secret}}"
+      POSTGRES_DB: gitea
+    volumes:
+      - /DATA/AppData/$AppID/postgres:/var/lib/postgresql
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: server
+  category: Developer
+  title:
+    en_us: Gitea
+  tagline:
+    en_us: Git hosting with code review, issues and packages, on PostgreSQL
+  icon: icons/gitea.png
+  port_map: "3002"
+
+x-homedroid:
+  tested: "2026-12-12"
+  abis:
+    - arm64-v8a
+  device: Android emulator (Pixel 6 Pro AVD), Android 13
+  notes: Gitea 28.4.0 with PostgreSQL 18.7. Installer, a repository with a first commit, HTTP push and clone worked, and were kept after a restart.

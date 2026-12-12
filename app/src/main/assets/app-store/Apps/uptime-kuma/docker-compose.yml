@@ -1,0 +1,30 @@
+name: uptime-kuma
+services:
+  uptime-kuma:
+    image: louislam/uptime-kuma:2
+    environment:
+      TZ: $TZ
+    ports:
+      - "3001:3001"
+    volumes:
+      - /DATA/AppData/$AppID/data:/app/data
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: uptime-kuma
+  category: Utilities
+  title:
+    en_us: Uptime Kuma
+  tagline:
+    en_us: Watch your websites and services, and get an alert when one goes down
+  icon: icons/uptime-kuma.png
+  port_map: "3001"
+
+x-homedroid:
+  tested: "2026-12-12"
+  abis:
+    - arm64-v8a
+  device: Android emulator (Pixel 6 Pro AVD), Android 13
+  notes: Uptime Kuma 2.5.13 with SQLite. Setup and an HTTP monitor worked, and both were kept after a restart.

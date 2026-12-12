@@ -1,0 +1,35 @@
+name: forgejo
+services:
+  server:
+    image: codeberg.org/forgejo/forgejo:14
+    environment:
+      USER_UID: $PUID
+      USER_GID: $PGID
+      TZ: $TZ
+      FORGEJO__server__HTTP_PORT: "3003"
+      FORGEJO__server__SSH_PORT: "2223"
+    ports:
+      - "3003:3003"
+      - "2223:22"
+    volumes:
+      - /DATA/AppData/$AppID/data:/data
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: server
+  category: Developer
+  title:
+    en_us: Forgejo
+  tagline:
+    en_us: Lightweight Git hosting with code review and issues, on SQLite
+  icon: icons/forgejo.png
+  port_map: "3003"
+
+x-homedroid:
+  tested: "2026-12-12"
+  abis:
+    - arm64-v8a
+  device: Android emulator (Pixel 6 Pro AVD), Android 13
+  notes: Forgejo 14.0.5 with SQLite. Installer, a repository with a first commit, HTTP push and clone worked, and were kept after a restart.

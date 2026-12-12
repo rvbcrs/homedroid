@@ -1,0 +1,30 @@
+name: vaultwarden
+services:
+  vaultwarden:
+    image: vaultwarden/server:1.37.5
+    environment:
+      TZ: $TZ
+    ports:
+      - "10380:80"
+    volumes:
+      - /DATA/AppData/$AppID/data:/data
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: vaultwarden
+  category: Security
+  title:
+    en_us: Vaultwarden
+  tagline:
+    en_us: Password manager server that works with the Bitwarden apps
+  icon: icons/vaultwarden.png
+  port_map: "10380"
+
+x-homedroid:
+  tested: "2026-12-12"
+  abis:
+    - arm64-v8a
+  device: Android emulator (Pixel 6 Pro AVD), Android 13
+  notes: Vaultwarden 1.37.5. An account and a vault item made over the Bitwarden API were kept after a restart. The web vault needs HTTPS, as upstream.

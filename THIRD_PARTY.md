@@ -46,6 +46,20 @@ at their original aspect ratios for the dashboard. Their license texts are also 
 | tailscale.png | [tailscale/tailscale/client/web/src/assets/icons/tailscale-icon.svg](https://github.com/tailscale/tailscale/blob/82ba6c3623618654160b6bd5d1832e9e57fa8235/client/web/src/assets/icons/tailscale-icon.svg) | BSD-3-Clause |
 | vaultwarden.png | [dani-garcia/vaultwarden/resources/vaultwarden-icon.svg](https://github.com/dani-garcia/vaultwarden/blob/e8ad85f774ee5c89350f70ec7cd525f9b60b3da4/resources/vaultwarden-icon.svg) | AGPL-3.0 |
 
+### App store icons
+
+The icons in `app/src/main/assets/app-store/icons` are shown on the dashboard's App store page
+for Homedroid's own recipes. They belong to their respective owners. The PNG sources linked below
+were resized to 96×96 pixels. Their license texts are bundled in
+[`module-icons/LICENSES.txt`](app/src/main/assets/module-icons/LICENSES.txt) too.
+
+| Local asset | Upstream artwork | Upstream license |
+|-------------|------------------|------------------|
+| forgejo.png | [forgejo/meta/branding/logo/forgejo.png](https://codeberg.org/forgejo/meta/src/commit/5c1d732f4d9398cc92737d71d850f181baa5efa5/branding/logo/forgejo.png), the Forgejo logo by Caesar Schinas | CC BY-SA 4.0 |
+| gitea.png | [go-gitea/gitea/public/assets/img/logo.png](https://github.com/go-gitea/gitea/blob/89b4be057b4da7fef671bf83aacae6655e3c894b/public/assets/img/logo.png) | MIT |
+| uptime-kuma.png | [louislam/uptime-kuma/public/icon-192x192.png](https://github.com/louislam/uptime-kuma/blob/f50e26edd65ebe897ef557e2555f28e9146c4b75/public/icon-192x192.png) | MIT |
+| vaultwarden.png | The same file as `module-icons/vaultwarden.png` (above) | AGPL-3.0 |
+
 ### Original Homedroid glyphs
 
 `romm.png` and `fireshare.png` are original glyphs drawn for Homedroid, not the upstream projects'
