@@ -21,12 +21,14 @@ data class PortAssignment(val real: Int, val wanted: Int?)
  * A compose module. [compose] and [files] (env files by name) are the texts as the user saved
  * them. [pins] and [imagePorts] are keyed by image reference as written after interpolation;
  * [ports] by guest port. [uiPort] is the guest port of the Open button, or null. [size] is the
- * total download, as shown.
+ * total download, as shown. [storeApp] is `<source>/<id>` of the store app the module was made
+ * from, or null for a module the user wrote.
  */
 data class ComposeApp(
     val id: String, val name: String, val compose: String, val files: Map<String, String>,
     val pins: Map<String, Pin>, val imagePorts: Map<String, List<Int>>,
     val ports: Map<Int, PortAssignment>, val uiPort: Int?, val size: String,
+    val storeApp: String? = null,
 )
 
 /**
@@ -59,7 +61,17 @@ object ComposeAppsCore {
         val compose = o.opt("compose") as? String
         if (compose == null || compose.isBlank() || tooBig(compose, MAX_COMPOSE)) bad("compose_bad")
         return ComposeApp(id, name, compose, files(o.opt("files")), pins(o.opt("pins")), imagePorts(o.opt("imagePorts")),
-            ports(o.opt("ports")), optPort(o.opt("uiPort")), CustomAppsCore.readSize(o.opt("size")))
+            ports(o.opt("ports")), optPort(o.opt("uiPort")), CustomAppsCore.readSize(o.opt("size")),
+            readStoreApp(o.opt("storeApp")))
+    }
+
+    private val STORE_APP = Regex("(homedroid|[a-f0-9]{12})/[A-Za-z0-9._+-]{1,128}")
+
+    /** `<source>/<id>` of a store app; null or absent is null. Throws `store_app_bad` for anything else. */
+    fun readStoreApp(v: Any?): String? {
+        if (v == null || v == JSONObject.NULL) return null
+        if (v !is String || !STORE_APP.matches(v)) bad("store_app_bad")
+        return v
     }
 
     fun toJson(a: ComposeApp): JSONObject = JSONObject().apply {
@@ -77,6 +89,7 @@ object ComposeAppsCore {
         })
         if (a.uiPort != null) put("uiPort", a.uiPort)
         put("size", a.size)
+        if (a.storeApp != null) put("storeApp", a.storeApp)
     }
 
     /** Never throws: a missing or damaged file means no compose modules, and bad entries are skipped. */
@@ -366,8 +379,8 @@ object ComposeAppsCore {
         val published: List<Int> get() = ports.filter { it.published }.map { it.guest }
 
         /** The module a save stores. */
-        fun app(id: String, name: String, texts: Texts, uiPort: Int?) =
-            ComposeApp(id, name, texts.compose, texts.files, pins, imagePorts, assigned, uiPort, size)
+        fun app(id: String, name: String, texts: Texts, uiPort: Int?, storeApp: String? = null) =
+            ComposeApp(id, name, texts.compose, texts.files, pins, imagePorts, assigned, uiPort, size, storeApp)
 
         fun json(): JSONObject = JSONObject()
             .put("ok", ok).put("name", name).put("size", size)

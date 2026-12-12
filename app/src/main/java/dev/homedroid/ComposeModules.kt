@@ -42,10 +42,10 @@ class ComposeModules(
         return Response.json(report(project, pinImages(project, stored, input.pins), stored).json())
     }
 
-    /** `{kind: "compose", name, compose, files, pins, uiPort}`: checks again with the pins, saves, installs. */
+    /** `{kind: "compose", name, compose, files, pins, uiPort, storeApp?}`: checks again with the pins, saves, installs. */
     fun create(r: Request): Response {
         val input = try {
-            input(r.json(), named = true)
+            input(r.json(), named = true, storeApp = true)
         } catch (e: CustomAppsCore.Invalid) {
             return invalid(e)
         }
@@ -62,7 +62,7 @@ class ComposeModules(
             if (!report.ok) return refused(report.lines)
             if (input.uiPort != null && input.uiPort !in report.published) return invalid(CustomAppsCore.Invalid("ui_port_bad"))
             val name = input.name!!
-            val app = report.app(CustomAppsCore.idFor(name, apps.takenCustomIds()), name, input.texts, input.uiPort)
+            val app = report.app(CustomAppsCore.idFor(name, apps.takenCustomIds()), name, input.texts, input.uiPort, input.storeApp)
             val def = appDef(app) ?: return notTranslated()
             apps.saveCompose(list + app)
             ServerService.install(ctx, def)
@@ -104,7 +104,7 @@ class ComposeModules(
             val report = report(project, images, current)
             if (!report.ok) return refused(report.lines)
             if (input.uiPort != null && input.uiPort !in report.published) return invalid(CustomAppsCore.Invalid("ui_port_bad"))
-            val saved = report.app(id, input.name!!, input.texts, input.uiPort)
+            val saved = report.app(id, input.name!!, input.texts, input.uiPort, current.storeApp)   // an edit body never changes it
             val def = appDef(saved) ?: return notTranslated()
             val action = ComposeAppsCore.editAction(current, saved, apps.isInstalled(id))
             apps.saveCompose(list.map { if (it.id == id) saved else it })
@@ -139,12 +139,14 @@ class ComposeModules(
     }
 
     /** A request's texts and pins; with [named], also its name and Open button port. */
-    private class Input(val texts: ComposeAppsCore.Texts, val pins: Map<String, Pin>, val name: String?, val uiPort: Int?)
+    private class Input(val texts: ComposeAppsCore.Texts, val pins: Map<String, Pin>, val name: String?, val uiPort: Int?, val storeApp: String? = null)
 
-    private fun input(body: JSONObject, named: Boolean = false) = Input(
+    /** [storeApp] (create only): an edit body never changes the stored value, so edit does not read it. */
+    private fun input(body: JSONObject, named: Boolean = false, storeApp: Boolean = false) = Input(
         ComposeAppsCore.requestTexts(body), ComposeAppsCore.requestPins(body),
         if (named) CustomAppsCore.readName(body) else null,
         if (named) uiPort(body.opt("uiPort")) else null,
+        if (storeApp) ComposeAppsCore.readStoreApp(body.opt("storeApp")) else null,
     )
 
     private fun uiPort(v: Any?): Int? {
@@ -202,6 +204,7 @@ class ComposeModules(
             "files_bad" to "The compose file and up to ${ComposeAppsCore.MAX_FILES} env files must be text, with relative file names",
             "pins_bad" to "The image pins sent with the request are not valid; check the file again",
             "name_bad" to "Enter a name of up to 40 characters",
+            "store_app_bad" to "The store app this module comes from is not valid",
             "ui_port_bad" to "Choose a published port of the compose file for the Open button, or none",
         )
     }

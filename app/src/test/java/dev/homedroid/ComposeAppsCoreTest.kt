@@ -42,6 +42,28 @@ class ComposeAppsCoreTest {
     private fun entries(f: File): List<JSONObject> = JSONArray(f.readText()).let { a -> (0 until a.length()).map(a::getJSONObject) }
     private fun entryText(f: File, id: String): String = entries(f).single { it.optString("id") == id }.toString()
 
+    @Test fun storeAppRoundTrips() {
+        val a = app().copy(storeApp = "homedroid/uptime-kuma")
+        val json = ComposeAppsCore.toJson(a)
+        assertEquals("homedroid/uptime-kuma", json.getString("storeApp"))
+        assertEquals(a, ComposeAppsCore.fromJson(JSONObject(json.toString())))
+        assertEquals("homedroid/uptime-kuma", ComposeAppsCore.fromJson(JSONObject(json.toString())).storeApp)
+        val plain = ComposeAppsCore.toJson(app())
+        assertFalse(plain.has("storeApp"))
+        assertEquals(null, ComposeAppsCore.fromJson(JSONObject(plain.toString())).storeApp)
+    }
+
+    @Test fun storeAppValidated() {
+        for (bad in listOf("../x", "homedroid/", "ABC/x", "homedroid", "homedroid/a/b", "abc/x", "0123456789ab/x y", 5)) {
+            assertEquals("store_app_bad for $bad", "store_app_bad", code { ComposeAppsCore.readStoreApp(bad) })
+        }
+        assertEquals("homedroid/uptime-kuma", ComposeAppsCore.readStoreApp("homedroid/uptime-kuma"))
+        assertEquals("0123456789ab/Some.App.1+x-y", ComposeAppsCore.readStoreApp("0123456789ab/Some.App.1+x-y"))
+        assertEquals(null, ComposeAppsCore.readStoreApp(null))
+        assertEquals(null, ComposeAppsCore.readStoreApp(JSONObject.NULL))
+        assertEquals("store_app_bad", code { ComposeAppsCore.fromJson(def("storeApp" to "../x")) })
+    }
+
     @Test fun roundTrip() {
         for (a in listOf(app(), app(uiPort = null))) {
             val json = ComposeAppsCore.toJson(a)
