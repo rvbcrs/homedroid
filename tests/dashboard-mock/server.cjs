@@ -269,7 +269,9 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800, s
       if (uiPort !== null && !published.some(x => x.guest === uiPort)) refuse(400, 'ui_port_bad', 'Choose a published port of the compose file for the Open button, or none');
       const real = published.find(x => x.guest === uiPort)?.real ?? 0;
       return {name, composeText: texts.compose, files: texts.files, uiPort, pins: report.pins, size: report.size, port: real, openable: uiPort !== null,
-        services: report.services.map(x => ({name: x.name})), description: '', custom: true, compose: true};
+        services: report.services.map(x => ({name: x.name})), description: '', custom: true, compose: true,
+        // The store app this was added from ("<source>/<id>"); an edit that sends none keeps it.
+        ...(typeof (body.storeApp ?? stored?.storeApp) === 'string' ? {storeApp: body.storeApp ?? stored.storeApp} : {})};
     };
     if (method === 'POST' && s.length === 2 && s[0] === 'compose' && s[1] === 'check') {
       const texts = composeTexts(b);
@@ -296,7 +298,7 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800, s
     }
     if (method === 'GET' && s.length === 1) {
       const d = one(s[0]).def;
-      if (d.compose) return {id: d.id, kind: 'compose', name: d.name, compose: d.composeText, files: d.files, uiPort: d.uiPort};
+      if (d.compose) return {id: d.id, kind: 'compose', name: d.name, compose: d.composeText, files: d.files, uiPort: d.uiPort, ...(d.storeApp ? {storeApp: d.storeApp} : {})};
       return {id: d.id, name: d.name, image: d.image, ...(d.port > 0 ? {port: d.port} : {}), web: d.web, volumes: d.volumes, env: d.env, command: d.command, size: d.size, commandLine: F.joinCommand(d.command)};
     }
     if (method === 'POST' && s.length === 1 && customs().find(a => a.def.id === s[0])?.def.compose) {
@@ -323,6 +325,47 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800, s
       if (a.installed) refuse(409, 'installed', `Remove ${a.def.name} before deleting it`);
       p.apps = p.apps.filter(x => x !== a);
       return ok;
+    }
+    fail(404, 'no such endpoint');
+  }
+  /**
+   * The calls under store, as StoreModules.kt answers them: the listing, one app's recipe, icons, and the
+   * external sources (add and refresh run an import job, delete is at once). Errors carry {error, code}.
+   */
+  function storeRoute(p, s, method, b, res) {
+    const refuse = (status, slug, message) => { throw Object.assign(new Error(message), {code: status, slug}); };
+    const busy = () => { if (p.job.running) refuse(409, 'busy', 'Another install is running; try again when it finishes'); };
+    const known = sid => p.store.sources.find(x => x.id === sid && !x.builtin) || refuse(404, 'store_missing', 'No such store');
+    if (method === 'GET' && s.length === 0) return send(res, F.storeJson(p));
+    if (method === 'GET' && s.length === 3 && s[0] === 'app') return send(res, F.storeAppJson(p, s[1], s[2]) || refuse(404, 'store_app_missing', 'No such app in the store'));
+    if (method === 'GET' && s.length === 3 && s[0] === 'icon') {
+      // Only the first app of an external store has an icon; a served icon carries its sniffed type and nosniff.
+      const first = p.store.sources.some(x => x.id === s[1] && !x.builtin) && p.store.apps.find(x => x.source === s[1]);
+      if (!first || first.id !== s[2]) return send(res, {error: 'No icon', code: 'store_app_missing'}, 404);
+      return send(res, F.STORE_ICON, 200, {'Content-Type': 'image/png', 'X-Content-Type-Options': 'nosniff'});
+    }
+    if (method === 'POST' && s.length === 1 && s[0] === 'sources') {
+      let url = null;
+      try { const u = new URL(b.url); if (typeof b.url === 'string' && u.protocol === 'https:' && u.hostname) url = b.url.trim(); } catch {}
+      if (!url) refuse(400, 'store_url_bad', 'Enter an https address for the store');
+      const external = p.store.sources.filter(x => !x.builtin);
+      if (external.some(x => x.url === url)) refuse(409, 'store_duplicate', 'That store is already added');
+      if (external.length >= F.STORE_LIMIT) refuse(409, 'store_limit', `You can add up to ${F.STORE_LIMIT} stores`);
+      busy();
+      const imported = F.storeImport(url);
+      job(p, 'Importing store BigBear', () => { p.store.sources.push(imported.source); p.store.apps.push(...imported.apps); });
+      return send(res, ok, 202);
+    }
+    if (method === 'POST' && s.length === 3 && s[0] === 'sources' && s[2] === 'refresh') {
+      const source = known(s[1]); busy();
+      job(p, `Refreshing store ${source.name}`, () => { source.checkedAt = Math.floor(Date.now() / 1000); });
+      return send(res, ok, 202);
+    }
+    if (method === 'DELETE' && s.length === 2 && s[0] === 'sources') {
+      const source = known(s[1]);
+      p.store.sources = p.store.sources.filter(x => x !== source);
+      p.store.apps = p.store.apps.filter(x => x.source !== source.id);
+      return send(res, ok);
     }
     fail(404, 'no such endpoint');
   }
@@ -659,6 +702,7 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800, s
       }, lines);
       return send(res, {ok: true, ids: targets.map(a => a.def.id)});
     }
+    if (s[0] === 'store') return storeRoute(p, s.slice(1), method, b, res);
     if (s[0] === 'modules' && s[1] === 'custom') return send(res, customRoute(p, s.slice(2), method, b));
     // The Paper server's settings and version picker, matching Dashboard.kt.
     if (s[0] === 'modules' && s[1] === 'minecraft' && s[2] === 'server' && (method === 'GET' || method === 'POST')) {

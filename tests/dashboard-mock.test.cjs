@@ -975,3 +975,111 @@ test('compose modules are refused while a job runs', async t => {
     assert.equal(r.status, 409, route); assert.equal(r.data.code, 'busy', route);
   }
 });
+const STORE_URL = 'https://github.com/bigbear/casaos-apps/archive/refs/heads/main.tar.gz';
+test('store lists own apps', async t => {
+  const f = await fixture(t);
+  const {status, data} = await f.request('store');
+  assert.equal(status, 200);
+  assert.deepEqual(data.sources, [{id: 'homedroid', name: 'Homedroid', builtin: true, count: 3}]);
+  assert.deepEqual(data.apps.map(a => [a.id, a.source, a.label, a.installed]),
+    [['uptime-kuma', 'homedroid', 'tested', false], ['vaultwarden', 'homedroid', 'tested', false], ['gitea', 'homedroid', 'homedroid', false]]);
+  for (const a of data.apps) for (const k of ['title', 'tagline', 'category']) assert.equal(typeof a[k], 'string', a.id + k);
+  // The same answer under a cluster member, and a member's store is its own.
+  const member = f.server.state.members[0];
+  assert.deepEqual((await f.request(`nodes/${member.id}/store`)).data, data);
+});
+test('adding a store runs a job and lists its apps', async t => {
+  const f = await fixture(t);
+  const add = await f.request('store/sources', 'POST', {url: STORE_URL});
+  assert.equal(add.status, 202); assert.deepEqual(add.data, {ok: true});
+  // While the import job runs, another change is refused and the store is not listed yet.
+  assert.equal((await f.request('job')).data.running, true);
+  const busy = await f.request('store/sources', 'POST', {url: 'https://example.com/other.tar.gz'});
+  assert.deepEqual([busy.status, busy.data.code], [409, 'busy']);
+  await f.waitFor('job', j => !j.running);
+  const {data} = await f.request('store');
+  assert.equal(data.sources.length, 2);
+  assert.equal(data.sources[0].id, 'homedroid');
+  const added = data.sources[1];
+  assert.match(added.id, /^[0-9a-f]{12}$/);
+  assert.deepEqual([added.name, added.url, added.builtin, added.count], ['BigBear', STORE_URL, false, 3]);
+  assert.equal(typeof added.checkedAt, 'number');
+  assert.deepEqual(added.summary, {total: 5, kept: 3, skipped: {arch: 1, refused: 1}});
+  const external = data.apps.filter(a => a.source === added.id);
+  assert.equal(external.length, 3);
+  assert.ok(external.every(a => a.label === 'external'));
+  assert.ok(external.some(a => a.title === '<img src=x onerror=alert(1)>Evil'));
+  // Refresh runs a job again; unknown stores are 404.
+  assert.equal((await f.request(`store/sources/${added.id}/refresh`, 'POST')).status, 202);
+  const again = await f.request('store/sources/ffffffffffff/refresh', 'POST');
+  assert.deepEqual([again.status, again.data.code], [404, 'store_missing']);
+  assert.equal((await f.request(`store/sources/${added.id}/refresh`, 'POST')).data.code, 'busy');
+  assert.equal((await f.request('store/sources/homedroid/refresh', 'POST')).data.code, 'store_missing');
+  await f.waitFor('job', j => !j.running);
+  assert.ok((await f.request('store')).data.sources[1].checkedAt >= added.checkedAt);
+  // Icons: one app has a PNG, the rest 404, and the PNG is served with nosniff.
+  const withIcon = external[0], icon = await fetch(`${f.base}/api/store/icon/${added.id}/${withIcon.id}`, {headers: {Authorization: 'Bearer demo'}});
+  assert.equal(icon.status, 200); assert.equal(icon.headers.get('content-type'), 'image/png'); assert.equal(icon.headers.get('x-content-type-options'), 'nosniff');
+  assert.deepEqual([...new Uint8Array(await icon.arrayBuffer()).subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+  assert.equal((await f.request(`store/icon/${added.id}/${external[1].id}`)).status, 404);
+  assert.equal((await f.request('store/icon/homedroid/gitea')).status, 404);
+});
+test('duplicate and bad urls are refused', async t => {
+  const f = await fixture(t);
+  for (const url of ['http://example.com/a.tar.gz', 'ftp://example.com/a', 'not a url', '', 5, undefined]) {
+    const r = await f.request('store/sources', 'POST', {url});
+    assert.deepEqual([r.status, r.data.code], [400, 'store_url_bad'], String(url));
+  }
+  assert.equal((await f.request('store/sources', 'POST', {url: STORE_URL})).status, 202);
+  await f.waitFor('job', j => !j.running);
+  const dup = await f.request('store/sources', 'POST', {url: STORE_URL});
+  assert.deepEqual([dup.status, dup.data.code], [409, 'store_duplicate']);
+  assert.equal(typeof dup.data.error, 'string');
+  // 20 external stores is the limit.
+  for (let i = 1; i < 20; i++) {
+    assert.equal((await f.request('store/sources', 'POST', {url: `https://example.com/store${i}.tar.gz`})).status, 202, 'store ' + i);
+    await f.waitFor('job', j => !j.running);
+  }
+  assert.equal((await f.request('store')).data.sources.length, 21);
+  const over = await f.request('store/sources', 'POST', {url: 'https://example.com/one-more.tar.gz'});
+  assert.deepEqual([over.status, over.data.code], [409, 'store_limit']);
+});
+test('deleting a store removes its apps', async t => {
+  const f = await fixture(t);
+  await f.request('store/sources', 'POST', {url: STORE_URL}); await f.waitFor('job', j => !j.running);
+  const id = (await f.request('store')).data.sources[1].id;
+  assert.deepEqual((await f.request(`store/sources/${id}`, 'DELETE')).data, {ok: true});
+  const {data} = await f.request('store');
+  assert.deepEqual(data.sources.map(s => s.id), ['homedroid']);
+  assert.ok(data.apps.every(a => a.source === 'homedroid'));
+  for (const sid of [id, 'homedroid']) {
+    const r = await f.request(`store/sources/${sid}`, 'DELETE');
+    assert.deepEqual([r.status, r.data.code], [404, 'store_missing'], sid);
+  }
+  assert.equal((await f.request(`store/app/${id}/anything`)).data.code, 'store_app_missing');
+});
+test('store app gives compose and env, and an added module keeps storeApp', async t => {
+  const f = await fixture(t);
+  const {status, data} = await f.request('store/app/homedroid/uptime-kuma');
+  assert.equal(status, 200);
+  assert.equal(data.title, 'Uptime Kuma'); assert.equal(data.storeApp, 'homedroid/uptime-kuma');
+  assert.match(data.compose, /^services:/m);
+  assert.deepEqual(Object.keys(data.files), ['.env']);
+  assert.match(data.files['.env'], /^AppID=uptime-kuma\nPUID=1000\nPGID=1000\nTZ=\S+\n$/);
+  const missing = await f.request('store/app/homedroid/nope');
+  assert.deepEqual([missing.status, missing.data.code], [404, 'store_app_missing']);
+  assert.equal((await f.request('store/app/zzzzzzzzzzzz/nope')).data.code, 'store_app_missing');
+  // The mock's own compose check accepts the text, and Add keeps storeApp, which marks the app installed.
+  const check = (await f.request('modules/custom/compose/check', 'POST', {compose: data.compose, files: data.files})).data;
+  assert.equal(check.ok, true);
+  const made = await f.request('modules/custom', 'POST', {kind: 'compose', name: data.title, compose: data.compose, files: data.files, pins: check.pins, uiPort: null, storeApp: data.storeApp});
+  assert.equal(made.status, 200);
+  await f.waitFor('job', j => !j.running);
+  assert.equal((await f.request(`modules/custom/${made.data.id}`)).data.storeApp, 'homedroid/uptime-kuma');
+  const apps = (await f.request('store')).data.apps;
+  assert.deepEqual(apps.filter(a => a.installed).map(a => a.id), ['uptime-kuma']);
+  // Deleting the module marks it not installed again.
+  await f.request(`modules/${made.data.id}/remove`, 'POST', {}); await f.waitFor('job', j => !j.running);
+  assert.equal((await f.request(`modules/custom/${made.data.id}/delete`, 'POST')).data.ok, true);
+  assert.equal((await f.request('store')).data.apps.some(a => a.installed), false);
+});

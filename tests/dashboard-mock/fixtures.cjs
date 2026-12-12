@@ -104,6 +104,48 @@ function walk(root, rel, parent = false) {
 }
 const treeSize = n => n.dir ? n.children.reduce((s, c) => s + treeSize(c), 0) : n.size;
 
+// ---- App store -------------------------------------------------------------------------------
+/** A 1x1 transparent PNG, the one icon the store serves. */
+const STORE_ICON = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+const STORE_TZ = 'Europe/Amsterdam';
+const STORE_LIMIT = 20;
+/** The compose text of a store app; the generated .env is made on read (storeAppJson). */
+const storeCompose = (id, image, port) => `name: ${id}\nservices:\n  ${id}:\n    image: ${image}\n    restart: unless-stopped\n    ports:\n      - '${port}:${port}'\n    volumes:\n      - ./data:/data\n`;
+const storeApp = (source, id, title, tagline, category, label, image, port) => ({id, source, title, tagline, category, label, installed: false, compose: storeCompose(id, image, port)});
+function createStore() {
+  return {
+    sources: [{id: 'homedroid', name: 'Homedroid', builtin: true}],
+    apps: [
+      storeApp('homedroid', 'uptime-kuma', 'Uptime Kuma', 'Watch your sites and services', 'Monitoring', 'tested', 'louislam/uptime-kuma:1.23.16', 3001),
+      storeApp('homedroid', 'vaultwarden', 'Vaultwarden', 'A Bitwarden-compatible password server', 'Security', 'tested', 'vaultwarden/server:1.32.7', 8080),
+      storeApp('homedroid', 'gitea', 'Gitea', 'A small self-hosted Git service', 'Developer', 'homedroid', 'gitea/gitea:1.22.6', 3000),
+    ],
+  };
+}
+/** The apps a fixture import of [url] adds: the store "BigBear", 3 kept of 5 recipes. */
+function storeImport(url) {
+  const id = crypto.createHash('sha256').update(url).digest('hex').slice(0, 12);
+  const apps = [
+    storeApp(id, 'jellyseerr', 'Jellyseerr', 'Requests for your media server', 'Media', 'external', 'fallenbagel/jellyseerr:2.1.0', 5055),
+    storeApp(id, 'paperless-ngx', 'Paperless-ngx', 'Scan, index and archive documents', 'Documents', 'external', 'paperlessngx/paperless-ngx:2.13.5', 8000),
+    storeApp(id, 'evil', '<img src=x onerror=alert(1)>Evil', '<b>bold</b> tagline', '<script>x</script>', 'external', 'example/evil:1.0.0', 8081),
+  ];
+  return {source: {id, name: 'BigBear', url, builtin: false, checkedAt: Math.floor(now() / 1000), summary: {total: 5, kept: apps.length, skipped: {arch: 1, refused: 1}}}, apps};
+}
+/** GET store: the sources with their counts, then the apps; an app is installed when a compose module holds its storeApp. */
+function storeJson(p) {
+  const held = new Set(p.apps.map(a => a.def.storeApp).filter(Boolean));
+  return {
+    sources: p.store.sources.map(s => ({...s, count: p.store.apps.filter(a => a.source === s.id).length})),
+    apps: p.store.apps.map(({compose, ...a}) => ({...a, installed: held.has(`${a.source}/${a.id}`)})),
+  };
+}
+/** GET store/app/<source>/<id>, or null for an unknown app. */
+function storeAppJson(p, source, id) {
+  const a = p.store.apps.find(x => x.source === source && x.id === id);
+  return a && {title: a.title, compose: a.compose, files: {'.env': `AppID=${id.toLowerCase().replace(/[^a-z0-9-]/g, '-')}\nPUID=1000\nPGID=1000\nTZ=${STORE_TZ}\n`}, storeApp: `${source}/${id}`};
+}
+
 // ---- A phone -------------------------------------------------------------------------------
 /**
  * variant 'self' is the phone serving the dashboard; 'member' a phone in its cluster.
@@ -165,6 +207,9 @@ function createPhone({id, name, model, ips, variant = 'self', online = true, and
         commit: null, detected: 'python', error: 'build failed'},
     ] : [],
     files: fileRoots(variant),
+    // The app store (StoreModules.kt): the own source and its apps, plus the stores added from a URL, whose apps
+    // sit in the same list with their source id. Each app holds its compose text for store/app.
+    store: createStore(),
     transfers: [], nextTransfer: 1,
     ssh: {
       keys: self ? [
@@ -868,4 +913,5 @@ module.exports = {
   aiJson, aiModels, aiAlias, routinesJson, nextRun, wolJson, batteryGuardJson, maskUrl, networkJson, cameraJson, cameraState, updateJson,
   frame, pcm, wav, crc32, serviceNames,
   customRefCode, inspectCustom, splitCommand, joinCommand, composeReport,
+  STORE_ICON, STORE_LIMIT, storeImport, storeJson, storeAppJson,
 };
